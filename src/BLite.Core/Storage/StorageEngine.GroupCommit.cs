@@ -279,6 +279,14 @@ public sealed partial class StorageEngine
             // using (#233). Last, so that a batch reported as failed never frees anything.
             foreach (var commit in batch)
             {
+                if (_freeOnCommit.ContainsKey(commit.TransactionId))
+                {
+                    await SyncDeferredWalAsync().ConfigureAwait(false);
+                    break;
+                }
+            }
+            foreach (var commit in batch)
+            {
                 if (conflicts == null || !conflicts.ContainsKey(commit))
                 {
                     FreePagesOfCommittedTransaction(commit.TransactionId);
