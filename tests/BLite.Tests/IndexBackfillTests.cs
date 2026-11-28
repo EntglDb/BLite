@@ -151,7 +151,9 @@ public class IndexBackfillTests : IDisposable
     [Fact]
     public async Task AddedIndex_WhoseMetadataCannotBeSaved_IsNotRegistered_AndItsPagesAreFreed()
     {
-        using (var v1 = new IndexEvoV1DbContext(_dbPath))
+        // The metadata lock is held on purpose; the save must time out after the short timeout,
+        // not after the suite's load-tolerant one.
+        using (var v1 = new IndexEvoV1DbContext(_dbPath, PageFileConfig.Default with { LockTimeout = LoadTolerant.ShortLockTimeout }))
         {
             await v1.People.InsertBulkAsync(Enumerable.Range(0, 3000)
                 .Select(i => new PersonV2 { Name = $"p{i}", Age = i % 90 }).ToList());

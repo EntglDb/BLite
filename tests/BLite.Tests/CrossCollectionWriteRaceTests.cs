@@ -34,9 +34,7 @@ namespace BLite.Tests
         [Fact]
         public async Task Concurrent_Inserts_Into_Different_Collections_LoseNothing()
         {
-            // Three writers share the file-wide write lock, and each holds it through its commit.
-            // The default 500 ms is not enough on a loaded runner (see LoadTolerant).
-            using var db = new TestDbContext(_path, LoadTolerant.SingleFile);
+            using var db = new TestDbContext(_path);
             using var cts = new CancellationTokenSource(Duration);
 
             var failures = new System.Collections.Concurrent.ConcurrentBag<Exception>();
