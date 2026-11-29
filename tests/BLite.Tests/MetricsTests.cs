@@ -200,14 +200,13 @@ public class MetricsTests : IDisposable
     {
         _engine.EnableMetrics();
 
-        var snapshots = new List<MetricsSnapshot>();
+        // The timer thread adds; a loaded runner can delay its ticks, so wait for them.
+        var snapshots = new System.Collections.Concurrent.ConcurrentQueue<MetricsSnapshot>();
         using var sub = _engine.WatchMetrics(TimeSpan.FromMilliseconds(50))
-            .Subscribe(s => snapshots.Add(s));
+            .Subscribe(s => snapshots.Enqueue(s));
 
-        await Task.Delay(250);
+        await LoadTolerant.WaitUntilAsync(() => snapshots.Count >= 2, "two snapshots were emitted");
 
-        Assert.True(snapshots.Count >= 2,
-            $"Expected at least 2 snapshots in 250 ms with 50 ms interval, got {snapshots.Count}");
         Assert.All(snapshots, s => Assert.NotNull(s));
     }
 
@@ -220,9 +219,7 @@ public class MetricsTests : IDisposable
         using var sub = _engine.WatchMetrics(TimeSpan.FromMilliseconds(50))
             .Subscribe(_ => { });
 
-        await Task.Delay(100);
-
-        Assert.NotNull(_engine.GetMetrics());
+        await LoadTolerant.WaitUntilAsync(() => _engine.GetMetrics() != null, "metrics were enabled");
     }
 
     // ── SnapshotTimestamp ────────────────────────────────────────────────────
@@ -326,14 +323,11 @@ public class MetricsViaDocumentDbContextTests : IDisposable
     [Fact]
     public async Task DbContext_WatchMetrics_EmitsSnapshots()
     {
-        var snapshots = new List<MetricsSnapshot>();
+        var snapshots = new System.Collections.Concurrent.ConcurrentQueue<MetricsSnapshot>();
         using var sub = _db.WatchMetrics(TimeSpan.FromMilliseconds(50))
-            .Subscribe(s => snapshots.Add(s));
+            .Subscribe(s => snapshots.Enqueue(s));
 
-        await Task.Delay(250);
-
-        Assert.True(snapshots.Count >= 2,
-            $"Expected at least 2 snapshots, got {snapshots.Count}");
+        await LoadTolerant.WaitUntilAsync(() => snapshots.Count >= 2, "two snapshots were emitted");
     }
 
     [Fact]
@@ -344,9 +338,7 @@ public class MetricsViaDocumentDbContextTests : IDisposable
         using var sub = _db.WatchMetrics(TimeSpan.FromMilliseconds(50))
             .Subscribe(_ => { });
 
-        await Task.Delay(100);
-
-        Assert.NotNull(_db.GetMetrics());
+        await LoadTolerant.WaitUntilAsync(() => _db.GetMetrics() != null, "metrics were enabled");
     }
 }
 

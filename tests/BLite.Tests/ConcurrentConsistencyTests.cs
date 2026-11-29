@@ -127,8 +127,15 @@ public class ConcurrentConsistencyTests : IDisposable
 
         var writeIds = new ConcurrentBag<(int writer, BsonId id)>();
         var readErrors = new ConcurrentBag<string>();
-        var readSuccesses = new ConcurrentBag<int>();
+        var readsWhileWriting = new int[readerCount];
         using var cts = new CancellationTokenSource();
+
+        // The reads must overlap the writes, however the runner schedules the tasks: each writer
+        // stops halfway through its open transaction until every reader has completed a read
+        // made while all writers were stopped there.
+        int writersHalfway = 0;
+        int readersPending = readerCount;
+        var everyReaderReadWhileWriting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // Writers: each thread inserts into its own collection
         var writerTasks = Enumerable.Range(0, writerCount).Select(t => Task.Run(async () =>
@@ -137,6 +144,11 @@ public class ConcurrentConsistencyTests : IDisposable
             var col = session.GetOrCreateCollection($"writer_{t}");
             for (int i = 0; i < docsPerWriter; i++)
             {
+                if (i == docsPerWriter / 2)
+                {
+                    Interlocked.Increment(ref writersHalfway);
+                    await everyReaderReadWhileWriting.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                }
                 var id = await col.InsertAsync(col.CreateDocument(["writer", "seq"], b => b
                     .AddInt32("writer", t)
                     .AddInt32("seq", i)));
@@ -145,12 +157,12 @@ public class ConcurrentConsistencyTests : IDisposable
             await session.CommitAsync();
         })).ToArray();
 
-        // Readers: continuously read seeded documents while writers are active
+        // Readers: continuously read seeded documents until the writers have committed.
         var readerTasks = Enumerable.Range(0, readerCount).Select(r => Task.Run(async () =>
         {
-            int reads = 0;
-            while (!cts.Token.IsCancellationRequested)
+            for (int reads = 0; !cts.Token.IsCancellationRequested; reads++)
             {
+                bool writing = Volatile.Read(ref writersHalfway) == writerCount;
                 using var session = _engine.OpenSession();
                 var col = session.GetOrCreateCollection(readCollection);
                 var idx = reads % seedCount;
@@ -158,29 +170,36 @@ public class ConcurrentConsistencyTests : IDisposable
                 if (doc == null)
                 {
                     readErrors.Add($"Reader {r}: seeded doc {seedIds[idx]} not found on read #{reads}");
+                    everyReaderReadWhileWriting.TrySetResult(); // let the writers finish; the error is asserted below
                     break;
                 }
                 if (!doc.TryGetInt32("value", out var val) || val != idx)
                 {
                     readErrors.Add($"Reader {r}: expected value={idx}, got {val} for doc {seedIds[idx]}");
+                    everyReaderReadWhileWriting.TrySetResult(); // let the writers finish; the error is asserted below
                     break;
                 }
-                reads++;
-                if (reads >= 500) break;
+                if (writing && ++readsWhileWriting[r] == 1 && Interlocked.Decrement(ref readersPending) == 0)
+                    everyReaderReadWhileWriting.TrySetResult();
             }
-            readSuccesses.Add(reads);
         })).ToArray();
 
-        await Task.WhenAll(writerTasks);
-        cts.Cancel();
-        await Task.WhenAll(readerTasks);
+        try
+        {
+            await Task.WhenAll(writerTasks);
+        }
+        finally
+        {
+            cts.Cancel();
+            await Task.WhenAll(readerTasks);
+        }
 
         // Assert no read errors
         Assert.True(readErrors.IsEmpty,
             $"Read errors detected:\n{string.Join("\n", readErrors)}");
 
-        // Assert all readers did actual work
-        Assert.All(readSuccesses, count => Assert.True(count > 0, "Reader completed 0 reads"));
+        // Every reader read while all writers held an open transaction.
+        Assert.All(readsWhileWriting, count => Assert.True(count > 0, "A reader made no read while the writers were writing"));
 
         // Verify all written documents exist per collection
         using var verifySession = _engine.OpenSession();

@@ -353,7 +353,7 @@ public class IndexPageReleaseTests : IDisposable
     [Fact]
     public async Task Dispose_WaitsForThePendingFreeCheckpoint_LongerThanTheLockTimeout()
     {
-        var storage = new StorageEngine(_dbPath, PageFileConfig.Default);
+        var storage = new StorageEngine(_dbPath, PageFileConfig.Default with { LockTimeout = LoadTolerant.ShortLockTimeout });
         var timeout = storage.LockTimeout.WriteTimeoutMs;
         Assert.InRange(timeout, 1, 1000);
         var checkpoint = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -374,7 +374,7 @@ public class IndexPageReleaseTests : IDisposable
     [Fact]
     public async Task DynamicCollection_DropIndex_WaitsForTheCollectionLock()
     {
-        using var engine = new BLiteEngine(_dbPath, LoadTolerant);
+        using var engine = new BLiteEngine(_dbPath);
         var col = engine.GetOrCreateCollection("docs");
         await InsertIndexableDocsAsync(col, 100);
         await col.CreateIndexAsync("value", "idx_value");
@@ -406,7 +406,7 @@ public class IndexPageReleaseTests : IDisposable
     [Fact]
     public async Task DynamicCollection_DropIndex_WhileInserting_KeepsCollectionAndOtherIndexConsistent()
     {
-        using var engine = new BLiteEngine(_dbPath, LoadTolerant);
+        using var engine = new BLiteEngine(_dbPath);
         var col = engine.GetOrCreateCollection("docs");
         await InsertIndexableDocsAsync(col, 500);
         await col.CreateIndexAsync("value", "idx_value");
@@ -438,11 +438,6 @@ public class IndexPageReleaseTests : IDisposable
     // ======================================================================
     //  Helpers
     // ======================================================================
-
-    // The concurrency tests check ordering and consistency, not lock latency: on a loaded CI
-    // runner the 500 ms default lets a writer time out behind its peers, which says nothing
-    // about the behaviour under test.
-    private static readonly PageFileConfig LoadTolerant = PageFileConfig.Default with { LockTimeout = LockTimeout.From(30_000, 30_000) };
 
     private static readonly System.Reflection.BindingFlags Flags =
         System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
