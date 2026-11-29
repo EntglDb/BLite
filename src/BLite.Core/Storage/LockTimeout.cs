@@ -84,7 +84,15 @@ public readonly struct LockTimeout : IEquatable<LockTimeout>
     /// threads blocked for seconds, starving the thread-pool.
     /// </para>
     /// </summary>
-    public static LockTimeout Default => new() { ReadTimeoutMs = 500, WriteTimeoutMs = 500, MaxConcurrentWriters = 96 };
+    public static LockTimeout Default => DefaultOverride ?? new() { ReadTimeoutMs = 500, WriteTimeoutMs = 500, MaxConcurrentWriters = 96 };
+
+    /// <summary>
+    /// Replaces <see cref="Default"/> for the whole process when set. Only the test suites set it,
+    /// once, before any engine is opened: on a loaded CI runner a commit that waits for another
+    /// commit's disk sync exceeds 500 ms, and a test about something else fails with a
+    /// <see cref="TimeoutException"/>. Tests about timeouts configure their own values.
+    /// </summary>
+    internal static LockTimeout? DefaultOverride { get; set; }
 
     /// <summary>
     /// Creates a <see cref="LockTimeout"/> from explicit millisecond values.

@@ -771,7 +771,9 @@ public class VacuumTests : IDisposable
     public async Task Vacuum_RebuildIndexes_DocumentCollection_FailedSwap_KeepsIndexAndFreesCopy()
     {
         int expected;
-        using (var db = new TestDbContext(_dbPath))
+        // The metadata lock is held on purpose; the save must time out after the short timeout,
+        // not after the suite's load-tolerant one.
+        using (var db = new TestDbContext(_dbPath, PageFileConfig.Default with { LockTimeout = LoadTolerant.ShortLockTimeout }))
         {
             var people = await InsertPeopleAsync(db);
             expected = people.Count(p => p.Age == 7);
