@@ -3,6 +3,7 @@ using BLite.Core;
 using BLite.Core.Collections;
 using BLite.Core.Indexing;
 using BLite.Core.Metadata;
+using BLite.Core.Storage;
 
 namespace BLite.Shared;
 
@@ -16,6 +17,7 @@ public partial class IndexEvoV1DbContext : DocumentDbContext
     public DocumentCollection<ObjectId, GeoEntity> Places { get; set; } = null!;
 
     public IndexEvoV1DbContext(string path) : base(path) => InitializeCollections();
+    public IndexEvoV1DbContext(string path, PageFileConfig config) : base(path, config) => InitializeCollections();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
