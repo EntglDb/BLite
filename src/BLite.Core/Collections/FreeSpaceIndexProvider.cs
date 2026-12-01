@@ -24,9 +24,12 @@ internal sealed class FreeSpaceIndexProvider
         }
     }
 
+    // A per-collection index is gated too: the collection lock covers its writes, but the
+    // OnCommit/OnRollback handlers that discard or restore a transaction's snapshot run when the
+    // caller commits or rolls back, outside that lock, concurrently with other writers (#325).
     public FreeSpaceIndex GetIndex() => _shareAcrossCollections
         ? _sharedIndex!.Value
-        : new FreeSpaceIndex(_pageSize);
+        : new FreeSpaceIndex(_pageSize, serializeAccess: true);
 
     /// <summary>
     /// Marks pages that were returned to the free list as having no usable space in the

@@ -866,7 +866,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
         // Initialize secondary index manager first (loads metadata including Primary Root Page ID)
         _indexManager = new CollectionIndexManager<TId, T>(_storage, _mapper, _collectionName);
-        _fsi = freeSpaceIndex ?? new FreeSpaceIndex(_storage.PageSize);
+        _fsi = freeSpaceIndex ?? new FreeSpaceIndex(_storage.PageSize, serializeAccess: true);
         _isPageLocked = _storage.IsPageLocked;
 
         // Calculate max document size dynamically based on page size

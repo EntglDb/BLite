@@ -130,7 +130,7 @@ public sealed class DynamicCollection : IDisposable
         _idType = idType;
         _maxDocumentSizeForSinglePage = _storage.PageSize - 128;
         MaxDocumentSize = _maxDocumentSizeForSinglePage - SlotEntry.Size;
-        _fsi = freeSpaceIndex ?? new FreeSpaceIndex(_storage.PageSize);
+        _fsi = freeSpaceIndex ?? new FreeSpaceIndex(_storage.PageSize, serializeAccess: true);
         _isPageLocked = _storage.IsPageLocked;
 
         // Multi-process mode: create or open the catalog entry and index roots of the collection
