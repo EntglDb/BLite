@@ -30,13 +30,22 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
     private readonly FreeSpaceIndexProvider _freeSpaceIndexes;
     private readonly ConcurrentDictionary<string, Lazy<DynamicCollection>> _collections =
         new(StringComparer.OrdinalIgnoreCase);
+    // Set for a session opened by a BLiteEngine: the session uses the engine's DynamicCollection
+    // instances, so a collection has one index list, one write lock and one metadata writer whichever
+    // object it is reached through (#305). A DynamicCollection keeps no transaction of its own (each
+    // write takes the transaction as an argument), so sharing it keeps transactions per session.
+    // The names of the collections this session has opened are kept in _engineCollections.
+    private readonly BLiteEngine? _engine;
+    private readonly ConcurrentDictionary<string, byte> _engineCollections =
+        new(StringComparer.OrdinalIgnoreCase);
     private ITransaction? _currentTransaction;
     private bool _disposed;
 
-    internal BLiteSession(StorageEngine storage, FreeSpaceIndexProvider freeSpaceIndexes)
+    internal BLiteSession(StorageEngine storage, FreeSpaceIndexProvider freeSpaceIndexes, BLiteEngine? engine = null)
     {
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
         _freeSpaceIndexes = freeSpaceIndexes ?? throw new ArgumentNullException(nameof(freeSpaceIndexes));
+        _engine = engine;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -94,6 +103,10 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
         ThrowIfDisposed();
         foreach (var lazy in _collections.Values)
             lazy.Value.PersistIndexMetadata();
+        // A collection the engine has dropped since is skipped: persisting its metadata would
+        // recreate its catalog entry.
+        foreach (var name in _engineCollections.Keys)
+            _engine!.GetCollection(name)?.PersistIndexMetadata();
         if (CurrentTransaction != null)
         {
             try { await CurrentTransaction.CommitAsync(ct); }
@@ -151,14 +164,23 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Gets or creates a dynamic collection by name. The returned instance is scoped to this
-    /// session — its operations use this session's transaction context.
+    /// Gets or creates a dynamic collection by name. For a session opened by a
+    /// <see cref="BLiteEngine"/> this is the engine's own instance for that name, so indexes created
+    /// through the engine or any of its sessions apply to every write. Its operations use the
+    /// transaction passed to them; the session's convenience methods pass this session's transaction.
     /// </summary>
     public DynamicCollection GetOrCreateCollection(string name, BsonIdType idType = BsonIdType.ObjectId)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentNullException(nameof(name));
+
+        if (_engine != null)
+        {
+            var shared = _engine.GetOrCreateCollection(name, idType);
+            _engineCollections.TryAdd(name, 0);
+            return shared;
+        }
 
         return _collections.GetOrAdd(name,
             n => new Lazy<DynamicCollection>(
@@ -173,6 +195,8 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
     public DynamicCollection? GetCollection(string name)
     {
         ThrowIfDisposed();
+        if (_engine != null)
+            return _engineCollections.ContainsKey(name) ? _engine.GetCollection(name) : null;
         return _collections.TryGetValue(name, out var lazy) ? lazy.Value : null;
     }
 
@@ -308,6 +332,8 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
             catch { /* best-effort */ }
         }
         _collections.Clear();
+        // The engine's collections belong to the engine, which disposes them.
+        _engineCollections.Clear();
 
         GC.SuppressFinalize(this);
     }

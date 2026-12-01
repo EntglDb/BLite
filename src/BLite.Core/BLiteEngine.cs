@@ -260,7 +260,7 @@ public sealed class BLiteEngine : IDisposable, ITransactionHolder
     public BLiteSession OpenSession()
     {
         ThrowIfDisposed();
-        return new BLiteSession(_storage, _freeSpaceIndexes);
+        return new BLiteSession(_storage, _freeSpaceIndexes, this);
     }
 
     #endregion

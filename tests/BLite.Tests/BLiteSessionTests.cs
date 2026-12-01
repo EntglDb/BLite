@@ -464,4 +464,105 @@ public class BLiteSessionTests : IDisposable
             try { System.IO.Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 8. Engine and sessions share one DynamicCollection per name (#305)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private static BsonDocument Person(DynamicCollection col, int age)
+        => col.CreateDocument(["age"], b => b.AddInt32("age", age));
+
+    [Fact]
+    public async Task IndexCreatedThroughEngine_IndexesWritesThroughASessionCollectionOpenedBefore()
+    {
+        var col = _engine.GetOrCreateCollection("people");
+        await col.InsertAsync(Person(col, 1));
+
+        using var session = _engine.OpenSession();
+        var scol = session.GetOrCreateCollection("people");
+        await col.CreateIndexAsync("age", name: "idx_age");
+        await col.InsertAsync(Person(col, 5));
+        await scol.InsertAsync(Person(scol, 5));
+        await session.CommitAsync();
+
+        Assert.Equal(2, await col.QueryIndexAsync("idx_age", 5, 5).CountAsync());
+        Assert.Equal(2, await scol.QueryIndexAsync("idx_age", 5, 5).CountAsync());
+    }
+
+    [Fact]
+    public async Task IndexCreatedThroughSession_IndexesWritesThroughTheEngineCollectionOpenedBefore()
+    {
+        var col = _engine.GetOrCreateCollection("people");
+
+        using var session = _engine.OpenSession();
+        var scol = session.GetOrCreateCollection("people");
+        await scol.CreateIndexAsync("age", name: "idx_age");
+        await col.InsertAsync(Person(col, 7));
+        await _engine.CommitAsync();
+
+        Assert.Equal(1, await scol.QueryIndexAsync("idx_age", 7, 7).CountAsync());
+    }
+
+    [Fact]
+    public async Task SessionCommit_KeepsAnIndexCreatedThroughTheEngine_AcrossReopen()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"blite_session_idx_{Guid.NewGuid()}.db");
+        try
+        {
+            using (var engine = new BLiteEngine(path))
+            {
+                var col = engine.GetOrCreateCollection("people");
+                await col.InsertAsync(Person(col, 1));
+
+                using var session = engine.OpenSession();
+                var scol = session.GetOrCreateCollection("people");
+                await col.CreateIndexAsync("age", name: "idx_age");
+                await scol.InsertAsync(Person(scol, 5));
+                await session.CommitAsync();
+                // No engine.CommitAsync(): the session's commit is the last metadata write.
+            }
+
+            using (var engine = new BLiteEngine(path))
+            {
+                var col = engine.GetOrCreateCollection("people");
+                Assert.Contains("idx_age", col.ListIndexes());
+                Assert.Equal(1, await col.QueryIndexAsync("idx_age", 5, 5).CountAsync());
+            }
+        }
+        finally
+        {
+            TryDelete(path);
+            TryDelete(System.IO.Path.ChangeExtension(path, ".wal"));
+        }
+    }
+
+    [Fact]
+    public async Task DisposingASession_LeavesTheEngineCollectionUsable()
+    {
+        var col = _engine.GetOrCreateCollection("people");
+        using (var session = _engine.OpenSession())
+        {
+            var scol = session.GetOrCreateCollection("people");
+            await scol.InsertAsync(Person(scol, 1));
+            await session.CommitAsync();
+        }
+
+        await col.InsertAsync(Person(col, 2));
+        Assert.Equal(2, await col.CountAsync());
+    }
+
+    [Fact]
+    public async Task SessionCommit_AfterTheEngineDropsACollection_DoesNotRecreateIt()
+    {
+        using var session = _engine.OpenSession();
+        var scol = session.GetOrCreateCollection("people");
+        await scol.InsertAsync(Person(scol, 1));
+        await session.CommitAsync();
+
+        Assert.True(_engine.DropCollection("people"));
+        await session.CommitAsync();
+
+        Assert.Null(_engine.GetCollectionMetadata("people"));
+        Assert.Null(session.GetCollection("people"));
+    }
 }
