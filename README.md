@@ -428,11 +428,29 @@ using var dynSub = engine.GetOrCreateCollection("orders").Watch()
 
 ### 🛡️ Transactions & ACID
 - **Atomic**: Multi-document transactions.
-- **Durable**: a commit is synced to disk (once per group-commit batch) before it is acknowledged, so it survives a power loss. `PageFileConfig.WalSync = WalSyncMode.Normal` trades that for lower commit latency: the WAL is then synced only before a checkpoint, before the pages a commit stopped using are freed, and on truncation, and a power loss can lose the most recent commits (never corrupt older ones).
+- **Durable**: every commit goes through the Write-Ahead Log (WAL) before it is acknowledged; what it survives depends on the WAL sync mode (below).
 - **Isolated**: Read committed: a transaction sees its own writes and what other transactions have committed. Two transactions that change the same page cannot both commit: the first one wins, the second one's `CommitAsync` throws `BLiteTransactionConflictException` and rolls it back, so run it again in a new transaction. A write made without a transaction (`InsertAsync(doc)`, `UpdateAsync`, `DeleteAsync`, …) commits on its own and, when a transaction committed one of its pages first, runs again by itself; it throws `BLiteTransactionConflictException` only after 10 rejected attempts. Index creation, `VacuumAsync` and retention commit without retrying and can throw it too.
 - **Thread-Safe**: Protected with `SemaphoreSlim` to prevent race conditions in concurrent scenarios.
 - **Async-Only**: All CRUD operations on `DocumentCollection<TId, T>` and `DynamicCollection` are exclusively async/await — no blocking synchronous methods. Eliminates accidental blocking calls on thread-pool threads.
 - **Implicit Transactions**: Use `SaveChangesAsync()` for automatic transaction management.
+
+#### WAL sync mode *(v5.4.0)*
+
+`PageFileConfig.WalSync` chooses when the WAL is synced to disk (fsync), and so what an acknowledged commit survives:
+
+| Mode | A commit is acknowledged when | Process crash | Power loss or OS crash |
+|------|-------------------------------|---------------|------------------------|
+| `WalSyncMode.Normal` (default) | its WAL records are handed to the OS | every acknowledged commit survives | the most recent acknowledged commits can be lost; the database comes back in the state of an earlier commit |
+| `WalSyncMode.EveryCommit` | its WAL records are synced to disk (once per group-commit batch) | every acknowledged commit survives | every acknowledged commit survives |
+
+```csharp
+var config = PageFileConfig.Default with { WalSync = WalSyncMode.EveryCommit };
+using var db = new AppDbContext("orders.db", config);
+```
+
+`EveryCommit` makes each commit wait for the disk: from a fraction of a millisecond to tens of milliseconds per commit depending on the storage (on macOS, .NET syncs with `F_FULLFSYNC`). Concurrent commits share one sync per group-commit batch.
+
+In both modes the WAL is synced before a page a commit freed is written to the database file, before a checkpoint copies pages to the database file, when the WAL is truncated, and when the database is closed cleanly. A power loss can therefore drop recent commits in `Normal` mode, but never keep the free of a page while losing the commit that freed it, so documents never come back pointing at freed or reused pages ([#260](https://github.com/EntglDb/BLite/issues/260)). The cost lands on checkpoints, not commits: each time the WAL passes 16 MB a checkpoint syncs a few times, and commits wait for one sync and the truncation while it finishes.
 
 ### � Native TimeSeries
 A dedicated `PageType.TimeSeries` — an append-only page format optimised for high-throughput time-ordered data. Introduced natively in **1.12**; the typed `DocumentDbContext` fluent API (`HasTimeSeries`) was added in **3.3.0**.

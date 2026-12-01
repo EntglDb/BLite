@@ -134,9 +134,11 @@ public readonly struct PageFileConfig
     public bool AllowMultiProcessAccess { get; init; }
 
     /// <summary>
-    /// When the write-ahead log is synced to disk. Defaults to <see cref="WalSyncMode.Full"/>: every
-    /// commit is on disk before it is acknowledged. <see cref="WalSyncMode.Normal"/> skips that sync
-    /// for lower commit latency and may lose the last commits on a power loss (#260).
+    /// When the write-ahead log is synced to disk. Defaults to <see cref="WalSyncMode.Normal"/>: a
+    /// commit is acknowledged once handed to the OS and survives a process crash; a power loss can
+    /// lose the most recent commits, and comes back in the state of an earlier commit.
+    /// <see cref="WalSyncMode.EveryCommit"/> syncs every commit before acknowledging it, so it also
+    /// survives a power loss, at the cost of one disk sync per commit (#260).
     /// </summary>
     public WalSyncMode WalSync { get; init; }
 

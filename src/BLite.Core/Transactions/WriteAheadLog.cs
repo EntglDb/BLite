@@ -55,7 +55,11 @@ public sealed class WriteAheadLog : IWriteAheadLog
     // allocation, the .wal-shm sidecar, and stale-PID recovery are owned by
     // StorageEngine + WalSharedMemory; see roadmap/v5/MULTI_PROCESS_WAL.md.
     private readonly bool _allowMultiProcessAccess;
+
+    // WalSyncMode.EveryCommit: FlushAsync also syncs to disk. Otherwise it only hands the records
+    // to the OS, and _unsynced says that some were handed over since the last sync (#260).
     private readonly bool _syncOnFlush;
+    private bool _unsynced;
 
     /// <summary>
     /// Whether this WAL was opened in multi-process mode
@@ -107,12 +111,20 @@ public sealed class WriteAheadLog : IWriteAheadLog
     /// relaxes its own <see cref="FileShare"/> mode based on the flag. See
     /// <c>roadmap/v5/MULTI_PROCESS_WAL.md</c> for the full design.
     /// </param>
-    /// <param name="syncOnFlush">
-    /// When <c>true</c> (the default), <see cref="FlushAsync"/> syncs the file to disk. When
-    /// <c>false</c> it only hands the buffered records to the OS, and the owner calls
-    /// <see cref="SyncAsync"/> where durability is required (<see cref="WalSyncMode.Normal"/>).
-    /// </param>
-    public WriteAheadLog(string walPath, ICryptoProvider? crypto, int writeTimeoutMs = 5_000, bool allowMultiProcessAccess = false, bool syncOnFlush = true)
+    public WriteAheadLog(string walPath, ICryptoProvider? crypto, int writeTimeoutMs = 5_000, bool allowMultiProcessAccess = false)
+        : this(walPath, crypto, writeTimeoutMs, allowMultiProcessAccess, syncOnFlush: false)
+    {
+    }
+
+    /// <summary>
+    /// Opens or creates a WAL file, as the public constructor does. When <c>syncOnFlush</c> is
+    /// <c>true</c> (<see cref="BLite.Core.Storage.WalSyncMode.EveryCommit"/>),
+    /// <see cref="FlushAsync"/> also syncs the file to disk. When <c>false</c>
+    /// (<see cref="BLite.Core.Storage.WalSyncMode.Normal"/>) it only hands the records to the OS,
+    /// and the owner calls <see cref="Sync"/> or <see cref="SyncAsync"/> before a write whose
+    /// survival without them would corrupt the database.
+    /// </summary>
+    internal WriteAheadLog(string walPath, ICryptoProvider? crypto, int writeTimeoutMs, bool allowMultiProcessAccess, bool syncOnFlush)
     {
         _walPath = walPath ?? throw new ArgumentNullException(nameof(walPath));
         _writeTimeoutMs = writeTimeoutMs;
@@ -129,8 +141,8 @@ public sealed class WriteAheadLog : IWriteAheadLog
             FileAccess.ReadWrite,
             _allowMultiProcessAccess ? FileShare.ReadWrite : FileShare.None,
             bufferSize: 64 * 1024);
-        // No FileOptions.WriteThrough, for SQLite-style lazy checkpointing: records are buffered
-        // and FlushAsync syncs them to disk once per commit (once per group commit batch).
+        // No FileOptions.WriteThrough, for SQLite-style lazy checkpointing: records are buffered,
+        // and synced to disk where WalSyncMode requires it (FlushAsync, Sync, TruncateAsync).
 
         // If the WAL file already exists with content and encryption is enabled,
         // read the file header to derive the encryption key before any I/O.
@@ -140,6 +152,10 @@ public sealed class WriteAheadLog : IWriteAheadLog
         // Position the stream at the end so subsequent writes append correctly.
         if (_walStream.Length > 0)
             _walStream.Position = _walStream.Length;
+
+        // Records left by a process that crashed may still be only in the OS cache: recovery
+        // replays them and a checkpoint copies them, so they count as not yet synced (#260).
+        _unsynced = _walStream.Length > 0;
     }
 
     /// <summary>
@@ -488,15 +504,15 @@ public sealed class WriteAheadLog : IWriteAheadLog
 
 
     /// <summary>
-    /// Writes the buffered records to the file and, unless the log was opened with
-    /// <c>syncOnFlush: false</c>, syncs it to disk, so that every record written before the call
-    /// survives a power loss. Every commit path calls this before it acknowledges a commit.
+    /// Hands the buffered records to the OS, so they survive a crash of the process. Every commit
+    /// path calls this before it acknowledges a commit. With
+    /// <see cref="BLite.Core.Storage.WalSyncMode.EveryCommit"/> it also syncs the file to disk, so
+    /// the records survive a power loss too.
     /// </summary>
     /// <remarks>
-    /// <see cref="FileStream.FlushAsync(CancellationToken)"/> alone only hands the buffer to the OS:
-    /// it does not sync on .NET 6 to 10, so a power loss dropped acknowledged commits while the
-    /// pages they freed stayed freed in the page file (#260). <c>Flush(flushToDisk: true)</c> adds
-    /// the sync (fsync, <c>FlushFileBuffers</c> on Windows).
+    /// <see cref="FileStream.FlushAsync(CancellationToken)"/> does not sync to disk;
+    /// <c>Flush(flushToDisk: true)</c> does (fsync, <c>F_FULLFSYNC</c> on macOS,
+    /// <c>FlushFileBuffers</c> on Windows).
     /// </remarks>
     public async Task FlushAsync(CancellationToken ct = default)
     {
@@ -509,6 +525,8 @@ public sealed class WriteAheadLog : IWriteAheadLog
                 await _walStream.FlushAsync(ct);
                 if (_syncOnFlush)
                     _walStream.Flush(flushToDisk: true);
+                else
+                    _unsynced = true;
             }
         }
         finally
@@ -517,22 +535,45 @@ public sealed class WriteAheadLog : IWriteAheadLog
         }
     }
 
-    /// <summary>Whether <see cref="FlushAsync"/> syncs to disk (see the constructor's <c>syncOnFlush</c>).</summary>
-    public bool SyncsOnFlush => _syncOnFlush;
+    /// <summary>
+    /// Syncs to disk the records <see cref="FlushAsync"/> handed to the OS without syncing; does
+    /// nothing if there are none. The storage engine calls it before a write that a power loss
+    /// must not keep without them: a freed page reaching the data file, or a checkpoint copying
+    /// pages to the data file (#260).
+    /// </summary>
+    internal void Sync()
+    {
+        if (!_lock.Wait(_writeTimeoutMs))
+            throw new TimeoutException("Timed out acquiring WAL write lock.");
+        try
+        {
+            if (_walStream != null && _unsynced)
+            {
+                _walStream.Flush(flushToDisk: true);
+                _unsynced = false;
+            }
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
 
     /// <summary>
-    /// Writes the buffered records to the file and syncs it to disk, whatever <see cref="SyncsOnFlush"/> says.
+    /// Async version of <see cref="Sync"/>. <paramref name="force"/> syncs even when nothing was
+    /// flushed through this instance since the last sync (records another process appended).
     /// </summary>
-    public async Task SyncAsync(CancellationToken ct = default)
+    internal async Task SyncAsync(bool force = false, CancellationToken ct = default)
     {
         if (!await _lock.WaitAsync(_writeTimeoutMs, ct))
             throw new TimeoutException("Timed out acquiring WAL write lock.");
         try
         {
-            if (_walStream != null)
+            if (_walStream != null && (_unsynced || force))
             {
                 await _walStream.FlushAsync(ct);
                 _walStream.Flush(flushToDisk: true);
+                _unsynced = false;
             }
         }
         finally
@@ -1071,9 +1112,11 @@ public sealed class WriteAheadLog : IWriteAheadLog
                 _walStream.SetLength(0);
                 _walStream.Position = 0;
                 await _walStream.FlushAsync(ct);
-                // The caller frees the pages the truncation released right after this returns: a
-                // truncation lost to a power loss would let recovery replay old images over them.
+                // In every WalSyncMode: the caller frees the pages the truncation released right
+                // after this returns, and a truncation lost to a power loss would let recovery
+                // replay old images over them (#260).
                 _walStream.Flush(flushToDisk: true);
+                _unsynced = false;
                 // Reset so the crypto file header is re-written on the next record write.
                 lock (_cryptoHeaderLock)
                 {
@@ -1338,6 +1381,9 @@ public sealed class WriteAheadLog : IWriteAheadLog
         {
             try
             {
+                // WalSyncMode.Normal: a clean close leaves every acknowledged commit on disk.
+                if (_unsynced)
+                    try { _walStream?.Flush(flushToDisk: true); } catch { /* best-effort */ }
                 _walStream?.Dispose();
                 // Best-effort: zero key material; never let a crypto disposal failure
                 // prevent the stream from being closed (matches PageFile pattern).

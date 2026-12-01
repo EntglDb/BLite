@@ -102,6 +102,9 @@ public sealed partial class StorageEngine
 
         if (_shm == null && !HasWalImage(pageId))
         {
+            // The free reaches the page file at once: the commit that stopped using the page
+            // must be on disk first, or a power loss could keep the free without the commit (#260).
+            SyncDeferredWal();
             GetPageFile(pageId, out var physId).FreePage(physId);
             return;
         }
@@ -206,13 +209,20 @@ public sealed partial class StorageEngine
 
     /// <summary>
     /// With <see cref="WalSyncMode.Normal"/> a commit is acknowledged before its WAL records are on
-    /// disk. Syncs them before an action a power loss must not keep without them: freeing the pages
-    /// a commit stopped using (a free is written to the data file at once), or a checkpoint copying
-    /// committed pages to the data file. In <see cref="WalSyncMode.Full"/> every commit is synced
-    /// already and this does nothing.
+    /// disk. Syncs them before a write a power loss must not keep without them: a freed page
+    /// reaching the page file, or a checkpoint copying committed pages to it (#260). Does nothing
+    /// when nothing is unsynced, as always in <see cref="WalSyncMode.EveryCommit"/>, and for the
+    /// in-memory and browser WALs, which have no disk to sync.
     /// </summary>
-    private Task SyncDeferredWalAsync()
-        => _wal is Transactions.WriteAheadLog fileWal && !fileWal.SyncsOnFlush ? fileWal.SyncAsync() : Task.CompletedTask;
+    private void SyncDeferredWal() => (_wal as Transactions.WriteAheadLog)?.Sync();
+
+    /// <summary>
+    /// Async version of <see cref="SyncDeferredWal"/>. <paramref name="force"/> syncs even when this
+    /// engine flushed nothing since the last sync: in multi-process mode the WAL also holds other
+    /// processes' commits.
+    /// </summary>
+    private Task SyncDeferredWalAsync(bool force, CancellationToken ct = default)
+        => _wal is Transactions.WriteAheadLog fileWal ? fileWal.SyncAsync(force, ct) : Task.CompletedTask;
 
     /// <summary>Drops the frees queued by a transaction that rolled back: its pages stay in use.</summary>
     private void DiscardFreesOnCommit(ulong transactionId) => _freeOnCommit.TryRemove(transactionId, out _);

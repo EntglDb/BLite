@@ -40,7 +40,23 @@ public sealed partial class StorageEngine
     /// In multi-process mode the page writes run under the commit lock and the cross-process
     /// writer lock, so commits in this and other processes wait for them (not for the flush).
     /// </remarks>
-    public Task CheckpointAsync(CancellationToken ct = default) => CheckpointCoreAsync(commitLockHeld: false, ct);
+    public async Task CheckpointAsync(CancellationToken ct = default)
+    {
+        await CheckpointCoreAsync(commitLockHeld: false, ct).ConfigureAwait(false);
+
+        // Commits that landed while the checkpoint copied keep _walIndex from draining, so the WAL
+        // is not truncated, and once it is past MaxWalSize every commit starts another checkpoint.
+        // With the sync above (#260) a checkpoint lasts long enough for that to happen every time.
+        // Past MaxWalSize, finish under _commitLock: copy what those commits wrote and truncate.
+        // Commits wait for that short pass (one sync, a few pages, the truncation), once per
+        // truncation. Multi-process mode copies under the commit lock already.
+        if (_shm == null && !_walIndex.IsEmpty && _wal.GetCurrentSize() > MaxWalSize
+            && await _commitLock.WaitAsync(Math.Max(10, _config.LockTimeout.WriteTimeoutMs / 16), ct).ConfigureAwait(false))
+        {
+            try { await CheckpointCoreAsync(commitLockHeld: true, ct).ConfigureAwait(false); }
+            finally { _commitLock.Release(); }
+        }
+    }
 
     /// <param name="commitLockHeld">The caller holds <c>_commitLock</c> (backup).</param>
     private async Task CheckpointCoreAsync(bool commitLockHeld, CancellationToken ct)
@@ -117,8 +133,10 @@ public sealed partial class StorageEngine
                 foreach (var kvp in toCheckpoint)
                     _checkpointedWalPages.TryAdd(kvp.Key, 0);
 
-                // Normal mode: the commits being copied must be on disk before their pages are.
-                await SyncDeferredWalAsync().ConfigureAwait(false);
+                // The commits being copied must be on disk before their pages are (#260). A commit
+                // publishes its pages to _walIndex only after its WAL records were flushed, so this
+                // sync covers every commit in the snapshot.
+                await SyncDeferredWalAsync(_shm != null, ct).ConfigureAwait(false);
 
                 foreach (var kvp in toCheckpoint)
                     GetPageFile(kvp.Key, out var physId).WritePage(physId, kvp.Value);

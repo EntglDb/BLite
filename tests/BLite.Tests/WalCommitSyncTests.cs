@@ -8,20 +8,27 @@ using Microsoft.Win32.SafeHandles;
 namespace BLite.Tests;
 
 /// <summary>
-/// A commit is acknowledged only once its WAL records are synced to disk (#260).
-/// <see cref="FileStream.FlushAsync(CancellationToken)"/>, which the WAL used to call, hands the
-/// buffer to the OS and does not sync, so a power loss dropped acknowledged commits while the pages
-/// they freed stayed freed. A power loss cannot be simulated here; these tests record the calls the
-/// WAL makes on its stream and check the order: every byte written for a commit is followed by a
-/// sync (<c>Flush(flushToDisk: true)</c>) before the commit returns, and a truncation is synced
-/// before the checkpoint returns. The WAL crash test (<c>Oracles/WalCrashTests</c>) checks what
-/// survives each crash point.
+/// When the WAL is synced to disk (#260). <see cref="FileStream.FlushAsync(CancellationToken)"/>, which
+/// every commit calls, hands the records to the OS and does not sync, so a power loss could drop a
+/// commit while a page it freed stayed freed in the page file. A power loss cannot be simulated
+/// here; these tests record the calls the WAL makes on its stream and check their order:
+/// <list type="bullet">
+/// <item><description><see cref="WalSyncMode.Normal"/> (the default) acknowledges a commit without a
+/// sync, as before, so commit latency is unchanged;</description></item>
+/// <item><description><see cref="WalSyncMode.EveryCommit"/> syncs every commit before acknowledging
+/// it;</description></item>
+/// <item><description>in every mode the WAL is synced before a freed page reaches the page file,
+/// before a checkpoint copies pages and truncates the WAL, and on a clean close.</description></item>
+/// </list>
+/// The WAL crash test (<c>Oracles/WalCrashTests</c>) checks what survives each crash point.
 /// </summary>
 public sealed class WalCommitSyncTests : IDisposable
 {
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo s_engineWal = typeof(StorageEngine).GetField("_wal", Private)!;
+    private static readonly FieldInfo s_enginePageFile = typeof(StorageEngine).GetField("_pageFile", Private)!;
     private static readonly FieldInfo s_walStream = typeof(WriteAheadLog).GetField("_walStream", Private)!;
+    private static readonly FieldInfo s_firstFreePage = typeof(PageFile).GetField("_firstFreePageId", Private)!;
 
     private readonly string _dir;
 
@@ -37,9 +44,10 @@ public sealed class WalCommitSyncTests : IDisposable
     }
 
     /// <summary>Opens a context whose WAL writes through a <see cref="RecordingWalStream"/>.</summary>
-    private (TestDbContext Db, RecordingWalStream Wal) OpenRecorded(WalSyncMode mode = WalSyncMode.Full)
+    private (TestDbContext Db, RecordingWalStream Wal) OpenRecorded(WalSyncMode? mode = null)
     {
-        var db = new TestDbContext(Path.Combine(_dir, "db.blite"), PageFileConfig.Default with { WalSync = mode });
+        var config = mode is { } m ? PageFileConfig.Default with { WalSync = m } : PageFileConfig.Default;
+        var db = new TestDbContext(Path.Combine(_dir, "db.blite"), config);
         var wal = (WriteAheadLog)s_engineWal.GetValue(db.Storage)!;
         var original = (FileStream)s_walStream.GetValue(wal)!;
         original.Flush();
@@ -50,6 +58,8 @@ public sealed class WalCommitSyncTests : IDisposable
         return (db, recording);
     }
 
+    private static int Count(RecordingWalStream wal, string e) => wal.Events.Count(x => x == e);
+
     private static void AssertSyncedAfterLastWrite(RecordingWalStream wal, string what)
     {
         var events = wal.Events;
@@ -57,29 +67,58 @@ public sealed class WalCommitSyncTests : IDisposable
         Assert.True(lastWrite >= 0, $"{what}: nothing was written to the WAL");
         var lastSync = events.FindLastIndex(e => e == "sync");
         Assert.True(lastSync > lastWrite,
-            $"{what} returned before the WAL was synced to disk; WAL calls since the open: {string.Join(", ", events)}");
+            $"{what} returned before the WAL was synced to disk; WAL calls: {string.Join(", ", events)}");
     }
 
+    private static User NewUser(string name = "a") => new() { Id = ObjectId.NewObjectId(), Name = name, Age = 1 };
+
     [Fact]
-    public async Task AutoCommit_Insert_Returns_Only_After_The_Wal_Is_Synced()
+    public async Task Default_Mode_Is_Normal_And_Acknowledges_Commits_Without_Syncing()
     {
+        Assert.Equal(WalSyncMode.Normal, default(PageFileConfig).WalSync);
+        Assert.Equal(WalSyncMode.Normal, PageFileConfig.Default.WalSync);
+
         var (db, wal) = OpenRecorded();
         using (db)
         {
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "a", Age = 1 });
-            AssertSyncedAfterLastWrite(wal, "InsertAsync");
+            for (int i = 0; i < 10; i++)
+                await db.Users.InsertAsync(NewUser());
+            using (var tx = await db.BeginTransactionAsync())
+            {
+                await db.Users.InsertAsync(NewUser(), tx);
+                await tx.CommitAsync();
+            }
+
+            Assert.Contains("write", wal.Events);
+            Assert.Equal(0, Count(wal, "sync"));
         }
     }
 
     [Fact]
-    public async Task Transaction_CommitAsync_Returns_Only_After_The_Wal_Is_Synced()
+    public async Task EveryCommit_Mode_Syncs_Each_AutoCommit_Before_It_Returns()
     {
-        var (db, wal) = OpenRecorded();
+        var (db, wal) = OpenRecorded(WalSyncMode.EveryCommit);
+        using (db)
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                var before = Count(wal, "sync");
+                await db.Users.InsertAsync(NewUser());
+                Assert.True(Count(wal, "sync") > before, $"insert {i} was not synced");
+                AssertSyncedAfterLastWrite(wal, $"InsertAsync {i}");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EveryCommit_Mode_Syncs_A_Transaction_Before_CommitAsync_Returns()
+    {
+        var (db, wal) = OpenRecorded(WalSyncMode.EveryCommit);
         using (db)
         {
             using var tx = await db.BeginTransactionAsync();
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "a", Age = 1 }, tx);
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "b", Age = 2 }, tx);
+            await db.Users.InsertAsync(NewUser("a"), tx);
+            await db.Users.InsertAsync(NewUser("b"), tx);
             wal.Events.Clear();
 
             await tx.CommitAsync();
@@ -88,13 +127,71 @@ public sealed class WalCommitSyncTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task Checkpoint_Syncs_The_Wal_Truncation_Before_Returning()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Default_Mode_Syncs_The_Wal_Before_A_Freed_Page_Reaches_The_Page_File(bool explicitTransaction)
     {
         var (db, wal) = OpenRecorded();
         using (db)
         {
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "a", Age = 1 });
+            // An overflow chain whose pages are checkpointed: the WAL holds no image of them, so
+            // deleting the document frees them straight into the page file when the delete commits.
+            var big = new User { Id = ObjectId.NewObjectId(), Name = new string('x', 60_000), Age = 1 };
+            await db.Users.InsertAsync(big);
+            await db.CheckpointAsync();
+
+            var pageFile = (PageFile)s_enginePageFile.GetValue(db.Storage)!;
+            var freeHeadBefore = (uint)s_firstFreePage.GetValue(pageFile)!;
+            var freeHeadAtFirstSync = (uint?)null;
+            wal.OnSync = () => freeHeadAtFirstSync ??= (uint)s_firstFreePage.GetValue(pageFile)!;
+            wal.Events.Clear();
+
+            if (explicitTransaction)
+            {
+                using var tx = await db.BeginTransactionAsync();
+                await db.Users.DeleteAsync(big.Id, tx);
+                await tx.CommitAsync();
+            }
+            else
+            {
+                await db.Users.DeleteAsync(big.Id);
+            }
+
+            Assert.NotEqual(freeHeadBefore, (uint)s_firstFreePage.GetValue(pageFile)!); // pages were freed
+            AssertSyncedAfterLastWrite(wal, "a delete that frees pages");
+            Assert.Equal(freeHeadBefore, freeHeadAtFirstSync); // synced before the first free
+        }
+    }
+
+    [Fact]
+    public async Task Default_Mode_Syncs_The_Wal_Before_A_Checkpoint_Copies_Pages_And_Syncs_The_Truncation()
+    {
+        var (db, wal) = OpenRecorded();
+        using (db)
+        {
+            await db.Users.InsertAsync(NewUser());
+            Assert.Equal(0, Count(wal, "sync"));
+            wal.Events.Clear();
+
+            await db.CheckpointAsync();
+
+            var firstSync = wal.Events.IndexOf("sync");
+            var truncation = wal.Events.IndexOf("set-length");
+            Assert.True(truncation >= 0, $"the checkpoint did not truncate the WAL; WAL calls: {string.Join(", ", wal.Events)}");
+            Assert.True(firstSync >= 0 && firstSync < truncation,
+                $"the WAL must be synced before the checkpoint copies its pages; WAL calls: {string.Join(", ", wal.Events)}");
+            AssertSyncedAfterLastWrite(wal, "CheckpointAsync");
+        }
+    }
+
+    [Fact]
+    public async Task EveryCommit_Mode_Syncs_The_Truncation()
+    {
+        var (db, wal) = OpenRecorded(WalSyncMode.EveryCommit);
+        using (db)
+        {
+            await db.Users.InsertAsync(NewUser());
             wal.Events.Clear();
 
             await db.CheckpointAsync();
@@ -104,53 +201,42 @@ public sealed class WalCommitSyncTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Past MaxWalSize every commit requests a checkpoint, and a checkpoint that waits for the
+    /// disk always has commits land during it, so it never drained the WAL: no truncation, and a
+    /// sync after every commit. The checkpoint finishes under the commit lock instead, so the WAL
+    /// keeps truncating and syncs stay at a few per checkpoint.
+    /// </summary>
     [Fact]
-    public async Task Normal_Mode_Acknowledges_A_Commit_Without_Syncing()
+    public async Task Default_Mode_Keeps_Truncating_Past_MaxWalSize_Without_A_Sync_Per_Commit()
     {
-        var (db, wal) = OpenRecorded(WalSyncMode.Normal);
+        var (db, wal) = OpenRecorded();
         using (db)
         {
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "a", Age = 1 });
+            // Each commit writes whole pages to the WAL, so a few thousand fill MaxWalSize (16 MB)
+            // several times. Before the fix the WAL stopped truncating after the first time.
+            int inserted = 0;
+            while (Count(wal, "set-length") < 3 && inserted < 20_000)
+                await db.Users.InsertAsync(NewUser("user-" + inserted++));
 
-            Assert.Contains("write", wal.Events);
-            Assert.DoesNotContain("sync", wal.Events);
+            var truncations = Count(wal, "set-length");
+            var syncs = Count(wal, "sync");
+            Assert.True(truncations >= 3, $"the WAL was truncated {truncations} times in {inserted} commits");
+            // A few syncs per checkpoint, never one per commit.
+            Assert.True(syncs * 10 < inserted, $"{syncs} syncs for {truncations} truncations in {inserted} commits");
         }
     }
 
     [Fact]
-    public async Task Normal_Mode_Syncs_Before_Freeing_The_Pages_A_Commit_Released()
+    public async Task Default_Mode_Syncs_The_Wal_On_A_Clean_Close()
     {
-        var (db, wal) = OpenRecorded(WalSyncMode.Normal);
-        using (db)
-        {
-            // An overflow chain: deleting the document frees its pages when the delete commits.
-            var big = new User { Id = ObjectId.NewObjectId(), Name = new string('x', 60_000), Age = 1 };
-            await db.Users.InsertAsync(big);
-            Assert.DoesNotContain("sync", wal.Events);
+        var (db, wal) = OpenRecorded();
+        await db.Users.InsertAsync(NewUser());
+        Assert.Equal(0, Count(wal, "sync"));
 
-            await db.Users.DeleteAsync(big.Id);
+        db.Dispose();
 
-            AssertSyncedAfterLastWrite(wal, "a delete that frees pages, in Normal mode,");
-        }
-    }
-
-    [Fact]
-    public async Task Normal_Mode_Syncs_Before_A_Checkpoint_Copies_Pages()
-    {
-        var (db, wal) = OpenRecorded(WalSyncMode.Normal);
-        using (db)
-        {
-            await db.Users.InsertAsync(new User { Id = ObjectId.NewObjectId(), Name = "a", Age = 1 });
-            Assert.DoesNotContain("sync", wal.Events);
-
-            await db.CheckpointAsync();
-
-            var firstSync = wal.Events.IndexOf("sync");
-            var truncation = wal.Events.IndexOf("set-length");
-            Assert.True(firstSync >= 0 && truncation > firstSync,
-                $"the WAL must be synced before the checkpoint writes its pages; WAL calls: {string.Join(", ", wal.Events)}");
-            AssertSyncedAfterLastWrite(wal, "CheckpointAsync in Normal mode");
-        }
+        AssertSyncedAfterLastWrite(wal, "Dispose");
     }
 
     /// <summary>
@@ -172,6 +258,9 @@ public sealed class WalCommitSyncTests : IDisposable
         {
             get { lock (_gate) return _events; }
         }
+
+        /// <summary>Called before each sync, to observe the state the sync is ordered against.</summary>
+        public Action? OnSync { get; set; }
 
         private void Add(string e)
         {
@@ -216,6 +305,7 @@ public sealed class WalCommitSyncTests : IDisposable
 
         public override void Flush(bool flushToDisk)
         {
+            if (flushToDisk) OnSync?.Invoke();
             base.Flush(flushToDisk);
             Add(flushToDisk ? "sync" : "flush");
         }

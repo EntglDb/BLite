@@ -331,7 +331,7 @@ public sealed partial class StorageEngine : IDisposable
             walCryptoProvider = config.CryptoProvider?.CreateSiblingProvider(3, 0);
 
             _wal = new WriteAheadLog(walPath, walCryptoProvider, config.LockTimeout.WriteTimeoutMs, config.AllowMultiProcessAccess,
-                syncOnFlush: config.WalSync != WalSyncMode.Normal);
+                syncOnFlush: config.WalSync == WalSyncMode.EveryCommit);
             walCryptoProvider = null;
             _walCache = new ConcurrentDictionary<ulong, ConcurrentDictionary<uint, byte[]>>();
             _walIndex = new ConcurrentDictionary<uint, byte[]>();
