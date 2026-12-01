@@ -181,6 +181,13 @@ public class BLiteSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task Dispose_TransactionIsAborted_WhenItReturns()
+    {
+        var stillActive = await CountTransactionsStillActiveAfterRollback(s => { s.Dispose(); return Task.CompletedTask; });
+        Assert.Equal(0, stillActive);
+    }
+
+    [Fact]
     public async Task RollbackAsync_DiscardsTheWrites_AndClearsCurrentTransaction()
     {
         using var session = _engine.OpenSession();

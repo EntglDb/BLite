@@ -293,10 +293,11 @@ public sealed class BLiteSession : ITransactionHolder, IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        // Roll back any uncommitted transaction so the engine's WAL stays clean.
+        // Roll back any uncommitted transaction so the engine's WAL stays clean, and wait for it:
+        // the transaction must be aborted when Dispose returns, as with Rollback().
         if (_currentTransaction?.State == TransactionState.Active)
         {
-            try { _currentTransaction.RollbackAsync(); }
+            try { _currentTransaction.RollbackAsync().GetAwaiter().GetResult(); }
             catch { /* best-effort */ }
         }
         _currentTransaction = null;
