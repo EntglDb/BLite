@@ -2,7 +2,10 @@ using BLite.Bson;
 using BLite.Core;
 using BLite.Core.Collections;
 using BLite.Core.Metadata;
+using BLite.Core.Indexing;
 using BLite.Core.Retention;
+using BLite.Core.Storage;
+using System.Diagnostics.CodeAnalysis;
 
 namespace BLite.Tests;
 
@@ -484,5 +487,120 @@ public class TypedRetentionPolicyTests : IDisposable
             await col.InsertAsync(new BLite.Shared.SensorReading { SensorId = $"s{i}", Value = i, Timestamp = DateTime.UtcNow });
 
         Assert.Equal(2, await col.CountAsync());
+    }
+
+    // ─── OnInsert retention that loses a commit conflict ────────────────────
+
+    /// <summary>
+    /// Wraps the generated mapper so that a test can run code inside retention's own transaction:
+    /// typed retention deserializes each document it deletes (to remove its index entries) after
+    /// reading its page in that transaction and before committing it.
+    /// </summary>
+    private sealed class HookedSensorReadingMapper : IDocumentMapper<ObjectId, BLite.Shared.SensorReading>
+    {
+        private readonly IDocumentMapper<ObjectId, BLite.Shared.SensorReading> _inner =
+            new BLite.Tests.TestDbContext_TestDbContext_Mappers.BLite_Shared_SensorReadingMapper();
+
+        public Action? OnDeserialize { get; set; }
+
+        public string CollectionName => _inner.CollectionName;
+        public IEnumerable<string> UsedKeys => _inner.UsedKeys;
+        [RequiresUnreferencedCode("Delegates to the generated mapper.")]
+        public BsonSchema GetSchema() => _inner.GetSchema();
+        public int Serialize(BLite.Shared.SensorReading entity, BsonSpanWriter writer) => _inner.Serialize(entity, writer);
+        public BLite.Shared.SensorReading Deserialize(BsonSpanReader reader)
+        {
+            OnDeserialize?.Invoke();
+            return _inner.Deserialize(reader);
+        }
+        public ObjectId GetId(BLite.Shared.SensorReading entity) => _inner.GetId(entity);
+        public void SetId(BLite.Shared.SensorReading entity, ObjectId id) => _inner.SetId(entity, id);
+        public IndexKey ToIndexKey(ObjectId id) => _inner.ToIndexKey(id);
+        public ObjectId FromIndexKey(IndexKey key) => _inner.FromIndexKey(key);
+    }
+
+    /// <summary>
+    /// Commits a transaction that rewrites every data page unchanged: it publishes a new version of
+    /// the page retention is deleting from, as an explicit transaction committing first would.
+    /// </summary>
+    private void CommitOverEveryDataPage()
+    {
+        var storage = _engine.Storage;
+        using var tx = storage.BeginTransaction();
+        var buffer = new byte[storage.PageSize];
+        foreach (var pageId in storage.GetCollectionPageIds("sensor_typed_retention").ToList())
+        {
+            storage.ReadPage(pageId, tx.TransactionId, buffer);
+            if ((PageType)buffer[4] == PageType.Data)
+                storage.WritePage(pageId, tx.TransactionId, buffer);
+        }
+        tx.CommitAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    // Retention deletes by timestamp, oldest first: ObjectId order is not insertion order across threads.
+    private static readonly DateTime FirstReading = DateTime.UtcNow.AddHours(-1);
+
+    private static BLite.Shared.SensorReading Reading(int i)
+        => new() { SensorId = $"s{i}", Value = i, Timestamp = FirstReading.AddMinutes(i) };
+
+    private DocumentCollection<ObjectId, BLite.Shared.SensorReading> GetHookedCollection(HookedSensorReadingMapper mapper)
+        => new(_engine.Storage, _engine, mapper, "sensor_typed_retention");
+
+    [Fact]
+    public async Task TypedCollection_OnInsert_RetentionConflict_DoesNotFailTheCommittedInsert()
+    {
+        // The insert commits, then OnInsert retention deletes the oldest document in a transaction
+        // of its own. A commit landing in between rejects retention's commit. That conflict is
+        // retention's: the insert must not throw "nothing was written" for a document that is
+        // stored, or a caller that retries it inserts a duplicate.
+        var mapper = new HookedSensorReadingMapper();
+        using var col = GetHookedCollection(mapper);
+        col.SetRetentionPolicy(new RetentionPolicy { MaxDocumentCount = 3, TimestampField = "timestamp", Triggers = RetentionTrigger.OnInsert });
+        for (int i = 0; i < 3; i++)
+            await col.InsertAsync(Reading(i));
+
+        int hookRuns = 0;
+        mapper.OnDeserialize = () =>
+        {
+            if (Interlocked.Increment(ref hookRuns) == 1)
+                CommitOverEveryDataPage();   // only retention's first attempt loses
+        };
+
+        var id = await col.InsertAsync(Reading(3));
+        mapper.OnDeserialize = null;
+
+        Assert.True(hookRuns >= 2, "retention should have run again after its conflict");
+        Assert.NotNull(await col.FindByIdAsync(id));
+        Assert.Equal(3, await col.CountAsync());
+    }
+
+    [Fact]
+    public async Task TypedCollection_OnInsert_RetentionThatKeepsConflicting_IsLeftToTheNextInsert()
+    {
+        var mapper = new HookedSensorReadingMapper();
+        using var col = GetHookedCollection(mapper);
+        col.SetRetentionPolicy(new RetentionPolicy { MaxDocumentCount = 3, TimestampField = "timestamp", Triggers = RetentionTrigger.OnInsert });
+        for (int i = 0; i < 3; i++)
+            await col.InsertAsync(Reading(i));
+
+        int hookRuns = 0;
+        mapper.OnDeserialize = () =>
+        {
+            Interlocked.Increment(ref hookRuns);
+            CommitOverEveryDataPage();       // every retention attempt loses
+        };
+
+        var id = await col.InsertAsync(Reading(3));
+        mapper.OnDeserialize = null;
+
+        // The insert is stored and reported as such; the cap stays exceeded until the next insert,
+        // whose retention scans the whole collection again.
+        Assert.True(hookRuns > 1, "retention should have retried before giving up");
+        Assert.NotNull(await col.FindByIdAsync(id));
+        Assert.Equal(4, await col.CountAsync());
+
+        var next = await col.InsertAsync(Reading(4));
+        Assert.NotNull(await col.FindByIdAsync(next));
+        Assert.Equal(3, await col.CountAsync());
     }
 }
