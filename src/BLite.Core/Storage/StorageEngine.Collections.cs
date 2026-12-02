@@ -115,6 +115,14 @@ public class IndexMetadata
     /// <summary>Current key format: <c>decimal</c> values use the exact, order-preserving encoding.</summary>
     public const byte CurrentKeyFormat = 1;
 
+    /// <summary>
+    /// Key format of a <see cref="DynamicCollection"/> B-tree index: every number keyed in one
+    /// order-preserving space, Decimal128 and Boolean values keyed (see <c>DynamicIndexKey</c>).
+    /// A dynamic B-tree index written before it reads back as <see cref="LegacyKeyFormat"/> and is
+    /// rebuilt on open (#254, #269).
+    /// </summary>
+    internal const byte DynamicKeyFormat = 2;
+
     public string Name { get; set; } = string.Empty;
 
     /// <summary>

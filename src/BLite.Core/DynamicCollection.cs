@@ -83,15 +83,22 @@ public sealed class DynamicCollection : IDisposable
         public RTreeIndex? Spatial { get; }
         public FullTextIndex? FullText { get; }
         /// <summary>
-        /// Key format of a full-text index's pages, persisted as its <see cref="IndexMetadata.KeyFormat"/>.
+        /// Key format of a full-text or B-tree index's pages, persisted as its <see cref="IndexMetadata.KeyFormat"/>.
         /// Kept per index so persisting the metadata never marks an index that still awaits its
-        /// rebuild as current.
+        /// rebuild as current, nor changes the format of a typed collection's index.
         /// </summary>
         public byte KeyFormat { get; init; } = FullTextIndex.FormatVersion;
+
+        /// <summary>
+        /// A B-tree index written by the dynamic API of BLite 5.3 or earlier that could not be
+        /// rebuilt because the database is open read-only: BLQL does not use it, and
+        /// <see cref="QueryIndexAsync"/> encodes its bounds the old way.
+        /// </summary>
+        public bool HasLegacyKeys { get; init; }
         public uint RootPageId => BTree?.RootPageId ?? Vector?.RootPageId ?? Spatial?.RootPageId ?? FullText?.RootPageId ?? 0;
 
         public DynamicSecondaryIndex(BTreeIndex btree, string fieldPath, IndexOptions options)
-        { Kind = DynamicIndexKind.BTree; BTree = btree; FieldPath = fieldPath; Options = options; }
+        { Kind = DynamicIndexKind.BTree; BTree = btree; FieldPath = fieldPath; Options = options; KeyFormat = IndexMetadata.DynamicKeyFormat; }
 
         public DynamicSecondaryIndex(VectorSearchIndex vector, string fieldPath, IndexOptions options)
         { Kind = DynamicIndexKind.Vector; Vector = vector; FieldPath = fieldPath; Options = options; }
@@ -139,6 +146,7 @@ public sealed class DynamicCollection : IDisposable
 
         // Load or create collection metadata
         var staleFullTextIndexes = new List<string>();
+        var uncheckedBTreeIndexes = new List<string>();
         var metadata = _storage.GetCollectionMetadata(_collectionName);
         uint primaryRootPageId = 0;
 
@@ -170,7 +178,9 @@ public sealed class DynamicCollection : IDisposable
                             ? IndexOptions.CreateUnique(idxMeta.PropertyPaths)
                             : IndexOptions.CreateBTree(idxMeta.PropertyPaths);
                         var btree = new BTreeIndex(_storage, opts, idxMeta.RootPageId);
-                        _secondaryIndexes[idxMeta.Name] = new DynamicSecondaryIndex(btree, fieldPath, opts);
+                        _secondaryIndexes[idxMeta.Name] = new DynamicSecondaryIndex(btree, fieldPath, opts) { KeyFormat = idxMeta.KeyFormat };
+                        if (idxMeta.KeyFormat != IndexMetadata.DynamicKeyFormat)
+                            uncheckedBTreeIndexes.Add(idxMeta.Name);
                         break;
                     }
                     case IndexType.Vector:
@@ -238,38 +248,91 @@ public sealed class DynamicCollection : IDisposable
         // A full-text index written with another analyzer or key layout is rebuilt: deleting a
         // document relies on reproducing the keys it was indexed under.
         foreach (var name in staleFullTextIndexes)
-            RebuildFullTextIndex(name);
+            RebuildIndex(name);
+
+        // A B-tree index the dynamic API wrote before DynamicKeyFormat holds keys queries no longer
+        // produce (doubles as little-endian bytes, each numeric type in its own encoding) and no
+        // entry for Decimal128 or Boolean values: it is rebuilt (#254, #269). A read-only open
+        // cannot, so the index is marked and BLQL scans instead of reading it.
+        foreach (var name in uncheckedBTreeIndexes)
+        {
+            if (!WrittenByDynamicApi(_secondaryIndexes[name], metadata)) continue;
+
+            if (!_storage.IsReadOnly)
+            {
+                try
+                {
+                    RebuildIndex(name);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Failed to rebuild index '{name}' of collection '{_collectionName}' in its current key format; the rebuild is retried on the next open.", ex);
+                }
+            }
+            else
+            {
+                var old = _secondaryIndexes[name];
+                _secondaryIndexes[name] = new DynamicSecondaryIndex(old.BTree!, old.FieldPath, old.Options)
+                {
+                    KeyFormat = old.KeyFormat,
+                    HasLegacyKeys = true
+                };
+            }
+        }
 
         // Rebuild the free-space index from existing page headers on cold start.
         RebuildFreeSpaceIndex();
     }
 
     /// <summary>
-    /// Rebuilds full-text index <paramref name="name"/> into a fresh tree, swaps it in once the
-    /// rebuild committed, persists it with the current format version and frees the old tree.
+    /// Whether the B-tree index <paramref name="index"/>, persisted without
+    /// <see cref="IndexMetadata.DynamicKeyFormat"/>, was written by this API rather than being a
+    /// typed collection's index, whose keys carry the document id and must not be rebuilt as
+    /// dynamic keys (BLite Studio and the migration helpers open typed collections through this API).
+    /// Its first entry decides: a dynamic index keys the document's value alone, in the old or the
+    /// current encoding. An empty index is rebuilt unless the collection has a typed schema.
+    /// </summary>
+    private bool WrittenByDynamicApi(DynamicSecondaryIndex index, CollectionMetadata metadata)
+    {
+        foreach (var entry in index.BTree!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, 0UL))
+        {
+            var doc = ReadDocumentAt(entry.Location, 0UL);
+            if (doc == null || !TryGetNestedValue(doc, index.FieldPath, out var value)) return false;
+            return (DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
+                || (DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key));
+        }
+        return metadata.SchemaRootPageId == 0;
+    }
+
+    /// <summary>
+    /// Rebuilds full-text or B-tree index <paramref name="name"/> into a fresh tree, swaps it in once
+    /// the rebuild committed, persists it with the current format version and frees the old tree.
     /// If the rebuild or the swap fails, the fresh tree's pages are freed and the old index stays
     /// persisted as it was, so the next open retries.
     /// </summary>
-    private void RebuildFullTextIndex(string name)
+    private void RebuildIndex(string name)
     {
         var old = _secondaryIndexes[name];
-        var fresh = new DynamicSecondaryIndex(new FullTextIndex(_storage, old.Options), old.FieldPath, old.Options);
+        var fresh = old.Kind == DynamicIndexKind.BTree
+            ? new DynamicSecondaryIndex(new BTreeIndex(_storage, old.Options), old.FieldPath, old.Options)
+            : new DynamicSecondaryIndex(new FullTextIndex(_storage, old.Options), old.FieldPath, old.Options);
         // Run on the thread pool so a captured SynchronizationContext cannot deadlock the wait.
-        Task.Run(() => FillUnregisteredFullTextIndexAsync(fresh)).GetAwaiter().GetResult();
+        Task.Run(() => FillUnregisteredIndexAsync(fresh)).GetAwaiter().GetResult();
 
-        var oldPages = old.FullText!.CollectAllPages();
-        PublishFullTextIndex(name, fresh, old);
+        var oldPages = CollectIndexPages(old);
+        PublishIndex(name, fresh, old);
         foreach (var pageId in oldPages)
             _storage.FreePage(pageId);
     }
 
     /// <summary>
-    /// Fills a full-text index that is not registered yet from every document, in its own
+    /// Fills a full-text or B-tree index that is not registered yet from every document, in its own
     /// transaction, and commits it. If a document cannot be read or indexed, or the commit fails,
     /// every page of the index is freed, including the pages its splits added, and the exception
     /// propagates.
     /// </summary>
-    private async Task FillUnregisteredFullTextIndexAsync(DynamicSecondaryIndex index)
+    private async Task FillUnregisteredIndexAsync(DynamicSecondaryIndex index)
     {
         var transaction = _storage.BeginTransaction(IsolationLevel.ReadCommitted);
         try
@@ -287,7 +350,7 @@ public sealed class DynamicCollection : IDisposable
             // splits are allocated outside the transaction but linked only from nodes written in
             // it, so after the rollback they could not be found any more.
             IReadOnlyList<uint> pages = Array.Empty<uint>();
-            try { pages = index.FullText!.CollectAllPages(transaction.TransactionId); }
+            try { pages = CollectIndexPages(index, transaction.TransactionId); }
             catch { /* best-effort: never mask the original failure */ }
 
             try { await transaction.RollbackAsync().ConfigureAwait(false); }
@@ -299,12 +362,12 @@ public sealed class DynamicCollection : IDisposable
     }
 
     /// <summary>
-    /// Registers the filled full-text index <paramref name="index"/> under <paramref name="name"/>
+    /// Registers the filled index <paramref name="index"/> under <paramref name="name"/>
     /// in place of <paramref name="previous"/> (null: none) and persists the metadata. If that
     /// fails, the previous registration is restored, the index's pages are freed and the exception
     /// propagates.
     /// </summary>
-    private void PublishFullTextIndex(string name, DynamicSecondaryIndex index, DynamicSecondaryIndex? previous)
+    private void PublishIndex(string name, DynamicSecondaryIndex index, DynamicSecondaryIndex? previous)
     {
         _secondaryIndexes[name] = index;
         try
@@ -317,7 +380,7 @@ public sealed class DynamicCollection : IDisposable
             else _secondaryIndexes.Remove(name);
 
             IReadOnlyList<uint> pages = Array.Empty<uint>();
-            try { pages = index.FullText!.CollectAllPages(); }
+            try { pages = CollectIndexPages(index); }
             catch { /* best-effort: never mask the original failure */ }
             FreePagesBestEffort(pages);
             throw;
@@ -1123,7 +1186,21 @@ public sealed class DynamicCollection : IDisposable
     /// <summary>
     /// Queries a secondary index for documents matching a range.
     /// </summary>
-    public async IAsyncEnumerable<BsonDocument> QueryIndexAsync(string indexName, object? minValue, object? maxValue, bool ascending = true)
+    /// <remarks>
+    /// Numeric bounds compare with values of every numeric type (Int32, Int64, Double, Decimal128) by
+    /// exact numeric value: <c>QueryIndexAsync(name, 1, 2.5)</c> returns the documents whose value
+    /// is a number from 1 to 2.5 inclusive, whatever its BSON type. A <see cref="bool"/> bound
+    /// matches Boolean values.
+    /// </remarks>
+    public IAsyncEnumerable<BsonDocument> QueryIndexAsync(string indexName, object? minValue, object? maxValue, bool ascending = true)
+        => QueryIndexAsync(indexName, minValue, maxValue, ascending, asBlqlCompares: false);
+
+    /// <param name="asBlqlCompares">
+    /// Widen numeric bounds to every value BLQL's comparer may match: it compares a Double with
+    /// another number through <c>double</c>, so an Int64 or Decimal128 that rounds to a Double bound
+    /// is equal to it. BLQL filters the result again.
+    /// </param>
+    internal async IAsyncEnumerable<BsonDocument> QueryIndexAsync(string indexName, object? minValue, object? maxValue, bool ascending, bool asBlqlCompares)
     {
         if (!_secondaryIndexes.TryGetValue(indexName, out var entry))
             throw new ArgumentException($"Index '{indexName}' not found on collection '{_collectionName}'");
@@ -1150,15 +1227,23 @@ public sealed class DynamicCollection : IDisposable
                 minKey = IndexKey.NullSentinelNext;    // skip null entries in range scans
             else if (minValue is DBNull)
                 minKey = IndexKey.NullSentinel;        // explicit null equality
+            else if (entry.HasLegacyKeys)
+                minKey = DynamicIndexKey.LegacyFromObject(minValue);
+            else if (asBlqlCompares)
+                minKey = DynamicIndexKey.LowerBound(minValue);
             else
-                minKey = CreateIndexKeyFromObject(minValue);
+                minKey = DynamicIndexKey.FromObject(minValue);
 
             if (maxValue == null)
                 maxKey = IndexKey.MaxKey;
             else if (maxValue is DBNull)
                 maxKey = IndexKey.NullSentinel;        // explicit null equality
+            else if (entry.HasLegacyKeys)
+                maxKey = DynamicIndexKey.LegacyFromObject(maxValue);
+            else if (asBlqlCompares)
+                maxKey = DynamicIndexKey.UpperBound(maxValue);
             else
-                maxKey = CreateIndexKeyFromObject(maxValue);
+                maxKey = DynamicIndexKey.FromObject(maxValue);
         }
 
         foreach (var indexEntry in entry.BTree.Range(minKey, maxKey, ascending ? IndexDirection.Forward : IndexDirection.Backward, txnId))
@@ -1178,6 +1263,7 @@ public sealed class DynamicCollection : IDisposable
         foreach (var (name, entry) in _secondaryIndexes)
         {
             if (entry.Kind == DynamicIndexKind.BTree
+                && !entry.HasLegacyKeys
                 && string.Equals(entry.FieldPath, fieldPath, StringComparison.OrdinalIgnoreCase))
                 return name;
         }
@@ -2259,8 +2345,8 @@ public sealed class DynamicCollection : IDisposable
 
             // Fill before registering, so a crash or a failure leaves no partial index persisted;
             // a failed fill or registration frees the index's pages.
-            await FillUnregisteredFullTextIndexAsync(entry).ConfigureAwait(false);
-            PublishFullTextIndex(name, entry, previous: null);
+            await FillUnregisteredIndexAsync(entry).ConfigureAwait(false);
+            PublishIndex(name, entry, previous: null);
         }
         finally
         {
@@ -2391,6 +2477,7 @@ public sealed class DynamicCollection : IDisposable
                 case DynamicIndexKind.BTree:
                     idxMeta.Type = IndexType.BTree;
                     idxMeta.IsUnique = idx.Options.Unique;
+                    idxMeta.KeyFormat = idx.KeyFormat;
                     break;
                 case DynamicIndexKind.Vector:
                     idxMeta.Type = IndexType.Vector;
@@ -2935,24 +3022,7 @@ public sealed class DynamicCollection : IDisposable
         }
     }
 
-    private static IndexKey? BsonValueToIndexKey(BsonValue value)
-    {
-        return value.Type switch
-        {
-            BsonType.Null     => IndexKey.NullSentinel, // Null values are indexed with a dedicated sentinel key
-            BsonType.Int32    => new IndexKey(value.AsInt32),
-            BsonType.Int64    => new IndexKey(value.AsInt64),
-            BsonType.String   => new IndexKey(value.AsString),
-            BsonType.ObjectId => new IndexKey(value.AsObjectId),
-            BsonType.Double   => new IndexKey(BitConverter.GetBytes(value.AsDouble)),
-            // DateTime is stored as BitConverter.Int64BitsToDouble(unixMs); key on the raw long
-            // to get the same ordering used by ToIndexObject in BlqlFilter. Deliberately keyed by
-            // instant, not offset, for DateTimeOffset too - the offset must not perturb range-scan
-            // ordering, only how the value is displayed once read back.
-            BsonType.DateTime or BsonType.DateTimeOffset => new IndexKey(value.AsDateTimeOffset.ToUnixTimeMilliseconds()),
-            _ => null // Can't index this type as BTree key
-        };
-    }
+    private static IndexKey? BsonValueToIndexKey(BsonValue value) => DynamicIndexKey.FromBsonValue(value);
 
     /// <summary>Extracts a float[] from a BsonValue stored as a numeric BSON Array.</summary>
     private static float[]? ExtractFloatVector(BsonValue value)
@@ -3022,23 +3092,6 @@ public sealed class DynamicCollection : IDisposable
         var parts = path.Split('.');
         _storage.RegisterKeys(parts);
     }
-
-    private static IndexKey CreateIndexKeyFromObject(object value) => value switch
-    {
-        DBNull  => IndexKey.NullSentinel, // explicit null equality query
-        int i => new IndexKey(i),
-        long l => new IndexKey(l),
-        string s => new IndexKey(s),
-        ObjectId oid => new IndexKey(oid),
-        Guid g => new IndexKey(g),
-        double d => new IndexKey(BitConverter.GetBytes(d)),
-        BsonId bid => new IndexKey(bid.ToBytes()),
-        // Keyed like the stored values (BsonValueToIndexKey): the instant in Unix milliseconds, a
-        // DateTime converted to UTC the way the BSON writer converts it (#270).
-        DateTime dt => new IndexKey(new DateTimeOffset(dt.ToUniversalTime()).ToUnixTimeMilliseconds()),
-        DateTimeOffset dto => new IndexKey(dto.ToUnixTimeMilliseconds()),
-        _ => throw new ArgumentException($"Cannot create IndexKey from type {value.GetType().Name}")
-    };
 
     #endregion
 
