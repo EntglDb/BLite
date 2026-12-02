@@ -45,11 +45,11 @@ The last *Publish to NuGet* run on `main` failed on timing tests (`MetricsTests.
 
 ### 3. Concurrency and durability
 
-- [ ] #310 — write-write conflict detection (#304); review points addressed, CI red only on `WatchMetrics_EmitsSnapshots`
-- [ ] #325 — collection-per-file mode: concurrent explicit transactions corrupt the free-space index (not covered by #310)
-- [ ] #305 — engine and session hold separate `DynamicCollection` instances
-- [ ] #322 — `PageFileConfig` object initializer gets `LockTimeout.Immediate`
-- [ ] Replace #280 — WAL sync mode (#260), per the decision above
+- [x] #310 — write-write conflict detection (#304). Conflicts are per page: concurrent explicit transactions inserting into one collection conflict and must retry; typed single inserts ~18–21% slower (follow-up). Post-commit retention conflict: follow-up PR
+- [x] #325 (fixed by #337) — collection-per-file mode: concurrent explicit transactions corrupt the free-space index (not covered by #310)
+- [x] #305 (fixed by #335) — engine and session hold separate `DynamicCollection` instances
+- [x] #322 (fixed by #329) — `PageFileConfig` object initializer gets `LockTimeout.Immediate`
+- [x] Replace #280 — WAL sync mode (#260), per the decision above: #336. Default mode costs ~25% on a write-heavy single-thread benchmark on macOS (syncs per WAL truncation); accepted 2026-12-01
 
 ### 4. Query correctness
 
