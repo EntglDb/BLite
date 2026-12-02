@@ -18,12 +18,15 @@ namespace BLite.Core;
 /// Conflicts are detected per page, not per document: two transactions that change different
 /// documents stored on the same data page, or whose index entries share a B-Tree leaf, conflict too.
 /// A write method called without a transaction (<c>InsertAsync(document)</c>, <c>UpdateAsync</c>,
-/// <c>DeleteAsync</c>, their bulk and upsert variants, <c>TruncateAsync</c> of a typed collection, and
-/// the <c>BLiteSession</c> methods) commits on its own. When a transaction that committed first changed
-/// one of its pages, it runs again in a new transaction while it still holds the collection lock, and
-/// throws this exception only if all of its attempts (10) were rejected. Other operations that commit a
-/// transaction of their own (index creation, <c>VacuumAsync</c>, retention and time-series pruning,
-/// <c>DynamicCollection.TruncateAsync</c>) do not retry and can throw it; run them again.
+/// <c>DeleteAsync</c>, their bulk and upsert variants, <c>TruncateAsync</c>, and the <c>BLiteSession</c>
+/// methods) commits on its own. When a transaction that committed first changed one of its pages, it
+/// runs again in a new transaction while it still holds the collection lock, and throws this exception
+/// only if all of its attempts (10) were rejected. Retention policies retry the same way;
+/// <c>ForceApplyRetentionPolicyAsync</c> throws it after 10 rejected attempts. OnInsert retention runs
+/// after the insert has committed, so it never throws this exception to the insert's caller: what it
+/// could not delete is deleted by the next insert or scheduled run. Other operations that commit a
+/// transaction of their own (index creation, <c>VacuumAsync</c>, time-series pruning) do not retry and
+/// can throw it; run them again.
 /// </para>
 /// <para>
 /// In multi-process mode (<c>PageFileConfig.AllowMultiProcessAccess</c>) a commit that writes pages is

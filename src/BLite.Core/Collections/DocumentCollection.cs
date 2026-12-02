@@ -254,9 +254,44 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         or ThreadAbortException;
 
     /// <summary>
-    /// Core retention enforcement. Must be called with the collection lock held.
+    /// OnInsert retention, run after the insert has committed. A conflict here is retention's, not
+    /// the insert's: the insert must not throw <see cref="BLiteTransactionConflictException"/>, whose
+    /// contract is that nothing was written. Retention scans the whole collection on every run, so
+    /// what this run could not delete is deleted by the next insert or scheduled run.
+    /// </summary>
+    private async Task ApplyRetentionAfterInsertAsync(CancellationToken ct)
+    {
+        try
+        {
+            await ApplyRetentionPolicyCoreAsync(ct);
+        }
+        catch (BLiteTransactionConflictException)
+        {
+            // Every attempt lost a conflict; leave the excess to the next run.
+        }
+    }
+
+    /// <summary>
+    /// Core retention enforcement. Must be called with the collection lock held. A commit rejected
+    /// as a conflict (#304) runs again, rescanning the collection, like an auto-commit write.
     /// </summary>
     private async Task ApplyRetentionPolicyCoreAsync(CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await ApplyRetentionPolicyOnceAsync(ct);
+                return;
+            }
+            catch (BLiteTransactionConflictException) when (attempt < WriteFailure.AutoCommitAttempts)
+            {
+                // Rolled back and nothing written: scan and delete again.
+            }
+        }
+    }
+
+    private async Task ApplyRetentionPolicyOnceAsync(CancellationToken ct)
     {
         var policy = _retentionPolicy!;
 
@@ -342,9 +377,10 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
             }
             await transaction.CommitAsync(ct);
         }
-        catch
+        catch (Exception ex)
         {
-            await transaction.RollbackAsync();
+            // A rejected commit has already rolled the transaction back.
+            await WriteFailure.HandleAsync(transaction, ownsTransaction: true, ex);
             throw;
         }
     }
@@ -2298,7 +2334,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
                         await transaction.CommitAsync(ct);
                         // ── OnInsert retention trigger — runs AFTER commit within the lock ──
                         if (_retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0)
-                            await ApplyRetentionPolicyCoreAsync(ct);
+                            await ApplyRetentionAfterInsertAsync(ct);
                     }
                     else if (_retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0
                              && transaction is Transaction concreteTx)
@@ -2373,7 +2409,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
                         await transaction.CommitAsync(ct);
                         // ── OnInsert retention trigger — runs AFTER commit within the lock ──
                         if (_retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0)
-                            await ApplyRetentionPolicyCoreAsync(ct);
+                            await ApplyRetentionAfterInsertAsync(ct);
                     }
                     else if (_retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0
                              && transaction is Transaction concreteTx)
@@ -3263,7 +3299,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
                         await transaction.CommitAsync(ct);
                         // ── OnInsert retention trigger — only fires when this call actually inserted ──
                         if (inserted && _retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0)
-                            await ApplyRetentionPolicyCoreAsync(ct);
+                            await ApplyRetentionAfterInsertAsync(ct);
                     }
                     else if (inserted && _retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0
                              && transaction is Transaction concreteTx)
@@ -3348,7 +3384,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
                     {
                         await transaction.CommitAsync(ct);
                         if (anyInserted && _retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0)
-                            await ApplyRetentionPolicyCoreAsync(ct);
+                            await ApplyRetentionAfterInsertAsync(ct);
                     }
                     else if (anyInserted && _retentionPolicy != null && (_retentionPolicy.Triggers & RetentionTrigger.OnInsert) != 0
                              && transaction is Transaction concreteTx)
