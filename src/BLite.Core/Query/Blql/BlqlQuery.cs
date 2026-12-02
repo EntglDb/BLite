@@ -245,18 +245,23 @@ public sealed class BlqlQuery
         {
             // Optimization: single-key sort on an indexed field — use the B-tree for ordering
             // instead of materializing all documents ("top-N via index" pattern).
-            if (_sort.Keys.Count == 1)
+            // Only when the filter's index candidate is on the sort field (#339): the index has no
+            // entry for a document that lacks the field or holds an un-keyed type, and it orders
+            // keys of different type classes by their bytes, not by BsonValueComparer's type
+            // order. A range or equality operator matches only keyed values of its bound's type
+            // class (#267), which the index holds in comparer order.
+            if (_sort.Keys.Count == 1
+                && filterRef.TryGetIndexCandidate(out var fc)
+                && string.Equals(fc.Field, _sort.Keys[0].Field, StringComparison.OrdinalIgnoreCase))
             {
                 var sortKey = _sort.Keys[0];
                 var sortIndexName = _collection.FindBTreeIndexForField(sortKey.Field);
                 if (sortIndexName != null)
                 {
                     bool ascending = !sortKey.Descending;
-                    // If the filter also targets the sort field, use its bounds to further narrow
-                    // the index scan; otherwise use open bounds.
+                    // Narrow the index scan by the filter's bounds, unless they are an ObjectId range.
                     object? min = null, max = null;
-                    if (filterRef.TryGetIndexCandidate(out var fc) && fc.Field == sortKey.Field
-                        && !IsObjectIdRange(fc))
+                    if (!IsObjectIdRange(fc))
                         (min, max) = (fc.Min, fc.Max);
 
                     // Index order is not ObjectId order (see IsObjectIdRange): from the first
