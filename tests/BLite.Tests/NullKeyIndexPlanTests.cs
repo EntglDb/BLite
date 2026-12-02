@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using BLite.Bson;
 using BLite.Core.Collections;
+using BLite.Core.Indexing;
 using BLite.Core.Query;
 
 namespace BLite.Tests;
@@ -109,6 +110,16 @@ public class NullKeyIndexPlanTests : IAsyncLifetime
         await AssertAgreesAsync(x => plainNicks.Contains(x.Nick), "d2", "d4", "d6");
     }
 
+    [Fact]
+    public async Task Range_Against_Null_Matches_Nothing()
+    {
+        int? none = null;
+        await AssertAgreesAsync(x => x.MaybeCount >= none);
+        await AssertAgreesAsync(x => x.MaybeCount > none);
+        await AssertAgreesAsync(x => x.MaybeCount <= none);
+        await AssertAgreesAsync(x => x.MaybeCount < none);
+    }
+
     // ─── Ordering windows ────────────────────────────────────────────────────
 
     [Fact]
@@ -142,6 +153,9 @@ public class NullKeyIndexPlanTests : IAsyncLifetime
         Assert.NotNull(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.Rank).Take(3).Expression), indexes));
         Assert.NotNull(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderByDescending(x => x.Rank).Skip(1).Take(2).Expression), indexes));
         Assert.NotNull(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.Flag).Take(2).Expression), indexes));
+        // A non-nullable string keeps the index window; only keys that can hold null decline it.
+        Assert.NotNull(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.Name).Take(3).Expression), indexes));
+        Assert.NotNull(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderByDescending(x => x.Name).Skip(1).Take(2).Expression), indexes));
         Assert.Null(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.MaybeCount).Take(3).Expression), indexes));
         Assert.Null(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.Nick).Take(3).Expression), indexes));
 
@@ -150,7 +164,18 @@ public class NullKeyIndexPlanTests : IAsyncLifetime
             var all = await docs.FindAllAsync().ToListAsync();
             await AssertWindowAsync(label, all.OrderBy(x => x.Rank).Take(3), docs.AsQueryable().OrderBy(x => x.Rank).Take(3), x => x.Rank);
             await AssertWindowAsync(label, all.OrderByDescending(x => x.Rank).Skip(1).Take(2), docs.AsQueryable().OrderByDescending(x => x.Rank).Skip(1).Take(2), x => x.Rank);
+            await AssertWindowAsync(label, all.OrderBy(x => x.Name, StringComparer.Ordinal).Take(3), docs.AsQueryable().OrderBy(x => x.Name).Take(3), x => x.Name);
+            await AssertWindowAsync(label, all.OrderByDescending(x => x.Name, StringComparer.Ordinal).Skip(1).Take(2), docs.AsQueryable().OrderByDescending(x => x.Name).Skip(1).Take(2), x => x.Name);
         }
+    }
+
+    [Fact]
+    public void OrderBy_Unannotated_Reference_Key_Declines_The_Index_Window()
+    {
+        var indexes = new[] { new CollectionIndexInfo { Name = "idx_name", PropertyPaths = ["Name"], Type = IndexType.BTree } };
+        var q = Array.Empty<NkObliviousDoc>().AsQueryable();
+
+        Assert.Null(IndexOptimizer.TryOptimizeOrderBy(Model(q.OrderBy(x => x.Name).Take(3).Expression), indexes));
     }
 
     [Fact]
@@ -210,3 +235,11 @@ public class NullKeyIndexPlanTests : IAsyncLifetime
     private static string[] Names(IEnumerable<NkDoc> docs)
         => docs.Select(d => d.Name).Order(StringComparer.Ordinal).ToArray();
 }
+
+#nullable disable
+/// <summary>A reference-type key declared outside a nullable context: it can hold null.</summary>
+public sealed class NkObliviousDoc
+{
+    public string Name { get; set; }
+}
+#nullable restore

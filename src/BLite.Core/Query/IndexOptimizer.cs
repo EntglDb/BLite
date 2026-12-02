@@ -123,9 +123,9 @@ internal static class IndexOptimizer
     /// Attempts to satisfy an <c>OrderBy[Descending](field).Skip(S).Take(N)</c> query entirely
     /// from a secondary BTree index, avoiding a full <c>FindAll()</c> + in-memory sort.
     /// <para>
-    /// Prerequisites: no WHERE clause, a simple single-field OrderBy on an indexed field, and
-    /// a Take(N) limit.  An optional Skip(S) is supported; the caller passes the skip and take
-    /// counts directly to <c>QueryIndexAsync</c>, which skips index entries before reading
+    /// Prerequisites: no WHERE clause, a simple single-field OrderBy on an indexed field that
+    /// cannot hold null (typed indexes skip null keys, #247), and a Take(N) limit.  An optional
+    /// Skip(S) is supported; the caller passes the skip and take counts directly to <c>QueryIndexAsync</c>, which skips index entries before reading
     /// documents so that only the requested window is ever deserialised.
     /// </para>
     /// </summary>
@@ -153,9 +153,9 @@ internal static class IndexOptimizer
 
         // Typed indexes do not hold null keys (CollectionSecondaryIndex.Insert skips them), so a
         // window read from the index would leave out every document whose key is null, which LINQ
-        // orders first ascending and last descending (#247). Only a key that cannot be null is
-        // served from the index.
-        if (!keyMember.Type.IsValueType || Nullable.GetUnderlyingType(keyMember.Type) != null) return null;
+        // orders first ascending and last descending (#247). A key that can hold null is left to
+        // the general path.
+        if (CanHoldNull(keyMember)) return null;
 
         var propName = keyMember.Member.Name;
 
@@ -168,6 +168,51 @@ internal static class IndexOptimizer
             IndexName = index.Name,
             IsOrderByOptimization = true
         };
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<MemberInfo, bool> _annotatedNotNull = new();
+
+    /// <summary>
+    /// True when the property can hold null: a <see cref="Nullable{T}"/>, or a reference type that
+    /// is not annotated non-nullable (<c>string?</c>, or declared outside a nullable context).
+    /// </summary>
+    private static bool CanHoldNull(MemberExpression member)
+    {
+        if (member.Type.IsValueType) return Nullable.GetUnderlyingType(member.Type) != null;
+        return !_annotatedNotNull.GetOrAdd(member.Member, IsAnnotatedNotNull);
+    }
+
+    /// <summary>
+    /// Reads the compiler's nullable metadata for a property or field: its own
+    /// <c>NullableAttribute</c>, else the <c>NullableContextAttribute</c> of the declaring type or
+    /// an enclosing type. Only the value 1 (not annotated) means non-nullable; missing metadata,
+    /// for instance when a trimmer removed it, counts as nullable.
+    /// </summary>
+    private static bool IsAnnotatedNotNull(MemberInfo member)
+    {
+        if (member is not (PropertyInfo or FieldInfo)) return false;
+        // On a generic type the annotation may describe a type parameter, not the closed type.
+        if (member.DeclaringType is { IsGenericType: true }) return false;
+
+        byte? flag = NullableFlag(member, "System.Runtime.CompilerServices.NullableAttribute");
+        for (var type = member.DeclaringType; flag is null && type != null; type = type.DeclaringType)
+            flag = NullableFlag(type, "System.Runtime.CompilerServices.NullableContextAttribute");
+        return flag == 1;
+    }
+
+    private static byte? NullableFlag(MemberInfo member, string attributeName)
+    {
+        foreach (var attribute in member.CustomAttributes)
+        {
+            if (attribute.AttributeType.FullName != attributeName || attribute.ConstructorArguments.Count != 1)
+                continue;
+            var argument = attribute.ConstructorArguments[0].Value;
+            if (argument is byte single) return single;
+            // byte[]: the first element describes the top-level type.
+            if (argument is IList<CustomAttributeTypedArgument> { Count: > 0 } flags && flags[0].Value is byte first)
+                return first;
+        }
+        return null;
     }
 
     [RequiresDynamicCode("Index optimization may use Expression.Compile() to evaluate complex expressions.")]
@@ -294,16 +339,19 @@ internal static class IndexOptimizer
             foreach (var idx in indexes) { if (SupportsKeyLookup(idx) && Matches(idx, propertyName)) { index = idx; break; } }
             if (index != null)
             {
+                // A null operand: typed indexes do not hold null keys
+                // (CollectionSecondaryIndex.Insert skips them), so `== null` has no entry to
+                // find, and a null range bound would read as an open bound, turning
+                // `x.Prop >= null` (always false) into a scan of every non-null key. Return null
+                // so the predicate is evaluated per document, where a null and an absent field
+                // both match `== null` (#247).
+                if (value == null)
+                    return null;
+
                 var result = new OptimizationResult { IndexName = index.Name };
                 switch (op)
                 {
                     case ExpressionType.Equal:
-                        // Null equality: typed indexes do not hold null keys
-                        // (CollectionSecondaryIndex.Insert skips them), so the index has no
-                        // entry to find. Return null so the predicate is evaluated per document,
-                        // where a null and an absent field both match (#247).
-                        if (value == null)
-                            return null;
                         result.MinValue = value;
                         result.MaxValue = value;
                         result.IsRange = false;

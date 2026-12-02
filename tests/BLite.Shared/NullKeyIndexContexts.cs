@@ -27,6 +27,7 @@ public partial class NkIndexedContext : DocumentDbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<NkDoc>().ToCollection("nk_docs")
+            .HasIndex(x => x.Name)
             .HasIndex(x => x.Nick)
             .HasIndex(x => x.MaybeCount)
             .HasIndex(x => x.Flag)
