@@ -702,7 +702,13 @@ public class VacuumTests : IDisposable
         using var db = new TestDbContext(_dbPath);
         await db.GeoItems.InsertBulkAsync(GeoPoints(6000));
         await db.CheckpointAsync();
-        await CorruptLastDocumentAsync(db.GeoItems, db.Storage);
+        (double, double) min = (40.0, 9.0), max = (40.095, 9.095);
+        // The rebuild must fail late, so corrupt a document near the end of primary-key order, but
+        // outside the 10x10 window queried below: the last one in key order is not a fixed document
+        // (ObjectId keys sort by their little-endian timestamp), and when the insert crossed a
+        // second it could fall inside the window.
+        await CorruptLastDocumentAsync(db.GeoItems, db.Storage,
+            g => g.Location.Item1 > max.Item1 || g.Location.Item2 > max.Item2);
         uint SpatialRoot() => db.Storage.GetCollectionMetadata("geo_items")!
             .Indexes.Single(i => i.Name == "idx_spatial").RootPageId;
         var rootBefore = SpatialRoot();
@@ -711,7 +717,6 @@ public class VacuumTests : IDisposable
 
         Assert.Equal(rootBefore, SpatialRoot());
         Assert.Equal(rootBefore, db.GeoItems.IndexManager.GetIndex("idx_spatial")!.RootPageId);
-        (double, double) min = (40.0, 9.0), max = (40.095, 9.095);
         Assert.Equal(100, db.GeoItems.AsQueryable().Where(p => p.Location.Within(min, max)).ToList().Count);
         await AssertCopyWasFreedAsync(db);
     }
@@ -830,14 +835,38 @@ public class VacuumTests : IDisposable
             .GetField("_primaryIndex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .GetValue(collection)!;
         var lastEntry = primary.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Backward).First();
-        var location = lastEntry.Location;
         var last = (await collection.FindByIdAsync(lastEntry.Key.As<ObjectId>()))!;
+        CorruptDocumentAt(storage, lastEntry.Location);
+        return last;
+    }
+
+    /// <summary>
+    /// Corrupts the last document of <paramref name="collection"/> in primary-key order that
+    /// satisfies <paramref name="where"/>.
+    /// </summary>
+    private static async Task CorruptLastDocumentAsync<T>(DocumentCollection<ObjectId, T> collection, StorageEngine storage, Func<T, bool> where) where T : class
+    {
+        var primary = (BTreeIndex)typeof(DocumentCollection<ObjectId, T>)
+            .GetField("_primaryIndex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(collection)!;
+        foreach (var entry in primary.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Backward))
+        {
+            if (where((await collection.FindByIdAsync(entry.Key.As<ObjectId>()))!))
+            {
+                CorruptDocumentAt(storage, entry.Location);
+                return;
+            }
+        }
+        throw new InvalidOperationException("No document matches.");
+    }
+
+    private static void CorruptDocumentAt(StorageEngine storage, DocumentLocation location)
+    {
         var page = new byte[storage.PageSize];
         storage.ReadPage(location.PageId, null, page);
         var slot = SlotEntry.ReadFrom(page.AsSpan(SlottedPageHeader.Size + location.SlotIndex * SlotEntry.Size));
         page.AsSpan(slot.Offset + 4, 12).Fill(0xFF); // invalid element types
         storage.WritePageImmediate(location.PageId, page);
-        return last;
     }
 
     /// <summary>
