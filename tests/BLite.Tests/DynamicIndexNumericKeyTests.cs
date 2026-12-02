@@ -188,9 +188,10 @@ public sealed class DynamicIndexNumericKeyTests : IDisposable
         Assert.Equal(["big+1"], Names(await col.QueryIndexAsync("idx_id", big + 1, big + 1).ToListAsync()));
         Assert.Equal(["big-1"], Names(col.Query(BlqlFilter.Eq("id", big - 1)).ToList()));
         Assert.Equal(["dec"], Names(await col.QueryIndexAsync("idx_id", 0.3m, 0.3m).ToListAsync()));
-        // The double 0.3 is 0.29999999999999998889776975..., below the three decimals.
+        // The double 0.3 is 0.29999999999999998889776975..., below the three decimals. Read in key
+        // order: BLQL's comparer compares the double with each decimal through double, as equal.
         Assert.Equal(["min", "dbl", "dec-", "dec", "dec+", "big-1", "big", "big+1", "max"],
-            Names(col.Query().OrderBy("id").ToList()));
+            Names(await col.QueryIndexAsync("idx_id", null, null).ToListAsync()));
     }
 
     // ── #269: Decimal128 and Boolean ─────────────────────────────────────────
