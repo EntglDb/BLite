@@ -55,7 +55,10 @@ internal static class BsonValueComparer
                 BsonType.String    => string.Compare(a.AsString, b.AsString, StringComparison.Ordinal),
                 BsonType.Boolean   => a.AsBoolean.CompareTo(b.AsBoolean),
                 BsonType.DateTime or BsonType.DateTimeOffset => a.AsDateTimeOffset.CompareTo(b.AsDateTimeOffset),
-                BsonType.ObjectId  => CompareObjectIds(a.AsObjectId, b.AsObjectId),
+                // ObjectId.CompareTo (timestamp, then the remaining 8 bytes, both unsigned), the
+                // order LINQ and typed collections use (#265). Not the WriteTo bytes, whose
+                // timestamp is little-endian and so sorts e.g. 256 before 1.
+                BsonType.ObjectId  => a.AsObjectId.CompareTo(b.AsObjectId),
                 BsonType.Binary    => CompareBytes(a.AsBinary, b.AsBinary),
                 _                  => 0
             };
@@ -113,15 +116,6 @@ internal static class BsonValueComparer
         BsonType.Array     => 8,
         _                  => 99
     };
-
-    private static int CompareObjectIds(ObjectId a, ObjectId b)
-    {
-        Span<byte> ba = stackalloc byte[12];
-        Span<byte> bb = stackalloc byte[12];
-        a.WriteTo(ba);
-        b.WriteTo(bb);
-        return ba.SequenceCompareTo(bb);
-    }
 
     private static int CompareBytes(byte[] a, byte[] b)
     {

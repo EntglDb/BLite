@@ -255,18 +255,40 @@ public sealed class BlqlQuery
                     // If the filter also targets the sort field, use its bounds to further narrow
                     // the index scan; otherwise use open bounds.
                     object? min = null, max = null;
-                    if (filterRef.TryGetIndexCandidate(out var fc) && fc.Field == sortKey.Field)
+                    if (filterRef.TryGetIndexCandidate(out var fc) && fc.Field == sortKey.Field
+                        && !IsObjectIdRange(fc))
                         (min, max) = (fc.Min, fc.Max);
 
+                    // Index order is not ObjectId order (see IsObjectIdRange): from the first
+                    // ObjectId sort value on, collect the matches and sort them in memory.
+                    List<BsonDocument>? sortInMemory = null;
                     int sk = 0, tk = 0;
                     await foreach (var doc in _collection.QueryIndexAsync(sortIndexName, min, max, ascending).WithCancellation(ct).ConfigureAwait(false))
                     {
                         ct.ThrowIfCancellationRequested();
                         if (!filterRef.Matches(doc)) continue;
+                        if (sortInMemory != null
+                            || (doc.TryGetValue(sortKey.Field, out var sortValue) && sortValue.Type == BsonType.ObjectId))
+                        {
+                            (sortInMemory ??= new List<BsonDocument>()).Add(doc);
+                            continue;
+                        }
                         if (sk < _skip) { sk++; continue; }
                         if (_take.HasValue && tk >= _take.Value) yield break;
                         yield return _projection.IsIdentity ? doc : _collection.ProjectDocument(doc, _projection);
                         tk++;
+                    }
+                    if (sortInMemory != null)
+                    {
+                        sortInMemory.Sort(new ComparisonComparer<BsonDocument>(_sort.ToComparison()));
+                        foreach (var doc in sortInMemory)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            if (sk < _skip) { sk++; continue; }
+                            if (_take.HasValue && tk >= _take.Value) yield break;
+                            yield return _projection.IsIdentity ? doc : _collection.ProjectDocument(doc, _projection);
+                            tk++;
+                        }
                     }
                     yield break;
                 }
@@ -311,7 +333,7 @@ public sealed class BlqlQuery
     // as a residual predicate because the index scan uses conservative (inclusive) bounds.
     private IAsyncEnumerable<BsonDocument> GetScanSource(BlqlFilter filter, CancellationToken ct)
     {
-        if (filter.TryGetIndexCandidate(out var candidate))
+        if (filter.TryGetIndexCandidate(out var candidate) && !IsObjectIdRange(candidate))
         {
             var indexName = _collection.FindBTreeIndexForField(candidate.Field);
             if (indexName != null)
@@ -319,6 +341,14 @@ public sealed class BlqlQuery
         }
         return _collection.FindAllAsync(ct);
     }
+
+    // Index keys hold an ObjectId as its WriteTo bytes (IndexKey(ObjectId)), whose timestamp is
+    // little-endian, so a key range is not an ObjectId.CompareTo range (#265): a range scan would
+    // skip matches. Only an exact match can use the index.
+    private static bool IsObjectIdRange(IndexScanCandidate candidate) =>
+        (candidate.Min is ObjectId || candidate.Max is ObjectId)
+        && !(candidate.Min is ObjectId min && candidate.Max is ObjectId max && min == max);
+
     private sealed class ComparisonComparer<T> : IComparer<T>
     {
         private readonly Comparison<T> _comparison;
