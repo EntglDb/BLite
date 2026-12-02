@@ -329,6 +329,15 @@ public abstract class BlqlFilter
 
         private bool CompareValues(BsonValue docValue)
         {
+            // Range operators compare within a type class, as MongoDB does (#267): a numeric bound
+            // matches numbers of any numeric type, a string bound strings, a date bound dates; null
+            // and values of another type never match. The total order of BsonValueComparer (null
+            // first, then by type) is kept for $eq, $ne and sorting. An index scan returns the same:
+            // it holds the bound's type class in key order, and this filter drops anything else.
+            if (_op is CompareOp.Gt or CompareOp.Gte or CompareOp.Lt or CompareOp.Lte
+                && !SameTypeClass(docValue, _value))
+                return false;
+
             var cmp = BsonValueComparer.Compare(docValue, _value);
             return _op switch
             {
@@ -341,6 +350,19 @@ public abstract class BlqlFilter
                 _ => false
             };
         }
+
+        private static bool SameTypeClass(BsonValue a, BsonValue b)
+        {
+            if (a.IsNull || b.IsNull) return false;
+            if (IsNumeric(a.Type)) return IsNumeric(b.Type);
+            if (IsDate(a.Type)) return IsDate(b.Type);
+            return a.Type == b.Type;
+        }
+
+        private static bool IsNumeric(BsonType t) =>
+            t is BsonType.Int32 or BsonType.Int64 or BsonType.Double or BsonType.Decimal128;
+
+        private static bool IsDate(BsonType t) => t is BsonType.DateTime or BsonType.DateTimeOffset;
 
         public override string ToString()
         {
