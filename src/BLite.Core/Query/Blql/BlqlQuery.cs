@@ -263,7 +263,7 @@ public sealed class BlqlQuery
                     // ObjectId sort value on, collect the matches and sort them in memory.
                     List<BsonDocument>? sortInMemory = null;
                     int sk = 0, tk = 0;
-                    await foreach (var doc in _collection.QueryIndexAsync(sortIndexName, min, max, ascending).WithCancellation(ct).ConfigureAwait(false))
+                    await foreach (var doc in _collection.QueryIndexAsync(sortIndexName, min, max, ascending, asBlqlCompares: true).WithCancellation(ct).ConfigureAwait(false))
                     {
                         ct.ThrowIfCancellationRequested();
                         if (!filterRef.Matches(doc)) continue;
@@ -337,7 +337,7 @@ public sealed class BlqlQuery
         {
             var indexName = _collection.FindBTreeIndexForField(candidate.Field);
             if (indexName != null)
-                return _collection.QueryIndexAsync(indexName, candidate.Min, candidate.Max);
+                return _collection.QueryIndexAsync(indexName, candidate.Min, candidate.Max, ascending: true, asBlqlCompares: true);
         }
         return _collection.FindAllAsync(ct);
     }

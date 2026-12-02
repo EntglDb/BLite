@@ -377,15 +377,16 @@ public abstract class BlqlFilter
 
         private static object? ToIndexObject(BsonValue v) => v.Type switch
         {
-            BsonType.Int32    => (object)v.AsInt32,
-            BsonType.Int64    => v.AsInt64,
-            BsonType.Double   => v.AsDouble,
-            BsonType.String   => v.AsString,
-            BsonType.ObjectId => v.AsObjectId,
-            // DateTime is stored as BitConverter.Int64BitsToDouble(unixMs); extract as long so
-            // CreateIndexKeyFromObject can create a comparable IndexKey(long) for BTree range scans.
-            // Keyed by instant for DateTimeOffset too, matching DynamicCollection.ToIndexObject.
-            BsonType.DateTime or BsonType.DateTimeOffset => v.AsDateTimeOffset.ToUnixTimeMilliseconds(),
+            BsonType.Int32      => (object)v.AsInt32,
+            BsonType.Int64      => v.AsInt64,
+            BsonType.Double     => v.AsDouble,
+            BsonType.Decimal128 => v.AsDecimal,
+            BsonType.Boolean    => v.AsBoolean,
+            BsonType.String     => v.AsString,
+            BsonType.ObjectId   => v.AsObjectId,
+            // Passed as a DateTimeOffset, not as its Unix milliseconds: a long is a numeric bound.
+            // The index keys a date by instant for DateTime and DateTimeOffset alike.
+            BsonType.DateTime or BsonType.DateTimeOffset => v.AsDateTimeOffset,
             _                 => null
         };
     }
