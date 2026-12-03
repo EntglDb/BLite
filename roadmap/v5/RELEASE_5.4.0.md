@@ -45,7 +45,7 @@ The last *Publish to NuGet* run on `main` failed on timing tests (`MetricsTests.
 
 ### 3. Concurrency and durability
 
-- [x] #310 — write-write conflict detection (#304). Conflicts are per page: concurrent explicit transactions inserting into one collection conflict and must retry; typed single inserts ~18–21% slower (follow-up). Post-commit retention conflict: follow-up PR
+- [x] #310 — write-write conflict detection (#304). Conflicts are per page: concurrent explicit transactions inserting into one collection conflict and must retry; typed single inserts ~18–21% slower (follow-up). Post-commit retention conflict fixed in #338
 - [x] #325 (fixed by #337) — collection-per-file mode: concurrent explicit transactions corrupt the free-space index (not covered by #310)
 - [x] #305 (fixed by #335) — engine and session hold separate `DynamicCollection` instances
 - [x] #322 (fixed by #329) — `PageFileConfig` object initializer gets `LockTimeout.Immediate`
@@ -53,16 +53,16 @@ The last *Publish to NuGet* run on `main` failed on timing tests (`MetricsTests.
 
 ### 4. Query correctness
 
-- [ ] Replace #253 — typed indexes: decline `== null`, `Contains(null)`, and orderings only on properties that can hold null (#247); a non-nullable string `OrderBy(...).Take(n)` stays index-served
-- [ ] #254 + #269 — dynamic index key encoding (order-preserving doubles, numeric bounds across BSON types, Decimal128 and Boolean keyed), rebuilt on open
-- [ ] #267 — BLQL range semantics, after #269
-- [ ] #265 — BLQL compares ObjectIds as `ObjectId.CompareTo`
-- [ ] #266 — `Query().Skip(n).Any()` ignores Skip (First/FirstOrDefault already fixed by #284)
+- [x] Replace #253 (#341) — typed indexes: decline `== null`, `Contains(null)`, and orderings only on properties that can hold null (#247); a non-nullable string `OrderBy(...).Take(n)` stays index-served
+- [x] #254 + #269 (#342) — dynamic index key encoding (order-preserving doubles, numeric bounds across BSON types, Decimal128 and Boolean keyed), rebuilt on open
+- [x] #267 (#343) — BLQL range semantics, after #269
+- [x] #265 (#340; index keys keep the little-endian ObjectId bytes, so BLQL scans for ObjectId ranges and sorts until the v6 key format) — BLQL compares ObjectIds as `ObjectId.CompareTo`
+- [x] #266 (#330). Also #339, found while verifying: an index-served BLQL sort dropped documents lacking the field (#344) — `Query().Skip(n).Any()` ignores Skip (First/FirstOrDefault already fixed by #284)
 
 ### 5. Release
 
-- [ ] CHANGELOG: conflict exception and retry first; dynamic index rebuild on first open; WAL sync modes.
-- [ ] Bump to 5.4.0.
+- [x] CHANGELOG: conflict exception and retry first; dynamic index rebuild on first open; WAL sync modes (upgrade notes in the release PR).
+- [x] Bump to 5.4.0.
 
 ---
 
