@@ -2,6 +2,42 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="5.4.0"></a>
+## [5.4.0](https://www.github.com/EntglDb/BLite/releases/tag/v5.4.0) (2026-12-03)
+
+### Upgrade notes
+
+* **Write-write conflicts ([#304](https://www.github.com/EntglDb/BLite/issues/304)).** Two transactions that change the same page can no longer both commit, which silently lost one of them. The second explicit `CommitAsync` now throws `BLiteTransactionConflictException` and rolls the transaction back: catch it and run the transaction again. Writes made without a transaction retry internally (up to 10 times). Conflicts are detected per page, so two explicit transactions inserting into the same collection at the same time conflict even when the documents differ; retry them. Single inserts into typed collections are about 20% slower from the version tracking.
+* **Dynamic indexes are rebuilt on the first open ([#254](https://www.github.com/EntglDb/BLite/issues/254), [#269](https://www.github.com/EntglDb/BLite/issues/269)).** B-tree indexes on `DynamicCollection` get a new key format: all numbers in one order (5, 5L, 5.0 and 5.00m share a key), Decimal128 and Boolean values are now indexed. The first read-write open rebuilds each such index once (a full pass over the collection); a read-only open scans instead. A unique dynamic index that already holds numerically equal values (5 and 5.0, or -0.0 and 0.0) cannot be rebuilt: that collection does not open until the duplicates are removed with 5.3. A `long` passed to `QueryIndexAsync` is now a number, not a date: pass `DateTime`/`DateTimeOffset` for date fields. Going back to 5.3 after the first open is not supported: 5.3 opens the file but answers wrongly from rebuilt indexes.
+* **WAL sync mode ([#260](https://www.github.com/EntglDb/BLite/issues/260)).** New `PageFileConfig.WalSync`. The default, `WalSyncMode.Normal`, keeps commit latency: a commit survives a process crash, and a power loss can drop the latest commits but never leaves documents pointing at freed pages (the WAL is now synced before freed pages reach the data file and before it is truncated). `WalSyncMode.EveryCommit` syncs each commit before acknowledging it, so it also survives a power loss, at a much higher commit latency. On write-heavy workloads the default mode costs some throughput (about 25% in a single-thread insert benchmark on macOS) from the syncs per WAL truncation.
+* **Query results that change.** BLQL range operators (`$gt`, `$gte`, `$lt`, `$lte`) match only values of the bound's type class, as in MongoDB: null and other types no longer match ([#267](https://www.github.com/EntglDb/BLite/issues/267)). BLQL orders and compares ObjectIds as `ObjectId.CompareTo` ([#265](https://www.github.com/EntglDb/BLite/issues/265)). Typed queries on `== null`, `Contains(null)` and orderings of nullable properties now return the documents with a null key ([#247](https://www.github.com/EntglDb/BLite/issues/247)).
+* **Lock timeouts.** A `PageFileConfig` built with an object initializer that does not set `LockTimeout` now gets `LockTimeout.Default` (500 ms) instead of failing every contended lock at once ([#322](https://www.github.com/EntglDb/BLite/issues/322)); `LockTimeout = default` now also means the default, while `LockTimeout.Immediate` stays fail-fast.
+* **Target frameworks.** `net11.0` is added next to `net10.0` and `netstandard2.1`; BLite.Caching moves from `net8.0` to `net10.0;net11.0;netstandard2.1`.
+
+### Features
+
+* target net11.0 next to net10.0, move BLite.Caching off net8.0 ([313af38](https://www.github.com/EntglDb/BLite/commit/313af38546b67ff25ff7bb2fc00c33299f006a33))
+
+### Bug Fixes
+
+* **blql:** Any and None honour Skip and Take ([#330](https://www.github.com/EntglDb/BLite/issues/330)) ([a5330f0](https://www.github.com/EntglDb/BLite/commit/a5330f0e0d751b23368eba0556702329c503d310))
+* **blql:** order and compare ObjectIds as ObjectId.CompareTo ([#340](https://www.github.com/EntglDb/BLite/issues/340)) ([194a7ef](https://www.github.com/EntglDb/BLite/commit/194a7ef29baaed16ddffb4719b0c80f023b9540a))
+* **blql:** range operators match only values of the bound's type class ([#343](https://www.github.com/EntglDb/BLite/issues/343)) ([ef5a217](https://www.github.com/EntglDb/BLite/commit/ef5a217c746c6bcee97a059dc78015858cc1efd6))
+* **blql:** serve a sort from the index only when the filter bounds the field ([#344](https://www.github.com/EntglDb/BLite/issues/344)) ([fb1e870](https://www.github.com/EntglDb/BLite/commit/fb1e870e8fca7a4f70845bab484f58bb2fafb7ff))
+* **core:** serialize the per-collection free-space index ([#337](https://www.github.com/EntglDb/BLite/issues/337)) ([f83e4ee](https://www.github.com/EntglDb/BLite/commit/f83e4ee3879c9881e7e6efe0893fb07df9930143))
+* **core:** the schema-less API reads documents a typed collection stored in overflow pages ([#319](https://www.github.com/EntglDb/BLite/issues/319)) ([5c2b349](https://www.github.com/EntglDb/BLite/commit/5c2b3494b0be001f20b06ef6f4d289b9c917654e))
+* **gdpr:** Strict mode no longer claims deleted documents are not zeroed ([#318](https://www.github.com/EntglDb/BLite/issues/318)) ([8735883](https://www.github.com/EntglDb/BLite/commit/87358837a6258bae0ff8040310ce7b541be18d66))
+* **index:** don't plan null lookups or nullable orderings from typed indexes ([#341](https://www.github.com/EntglDb/BLite/issues/341)) ([209166e](https://www.github.com/EntglDb/BLite/commit/209166e5b8b3c1a03f12adf304302cf56137d5ab))
+* **index:** give every NaN one index key, below -Infinity ([#327](https://www.github.com/EntglDb/BLite/issues/327)) ([1e2aa5e](https://www.github.com/EntglDb/BLite/commit/1e2aa5ec9296ff44d9aadde3395f406f92080740))
+* **index:** order-preserving numeric keys for dynamic indexes, rebuilt on open ([#342](https://www.github.com/EntglDb/BLite/issues/342)) ([c9217d8](https://www.github.com/EntglDb/BLite/commit/c9217d83d3b365d82c489b43b89f3c12a207c62a))
+* **retention:** keep OnInsert retention conflicts out of the insert ([#338](https://www.github.com/EntglDb/BLite/issues/338)) ([0b492b7](https://www.github.com/EntglDb/BLite/commit/0b492b79f02cb45f06d0fbc6c31ffefe76f930b8))
+* **session:** await the rollback in BLiteSession; add RollbackAsync ([#316](https://www.github.com/EntglDb/BLite/issues/316)) ([eaf1915](https://www.github.com/EntglDb/BLite/commit/eaf19151ecc02be7db8587be12fda358b289a8be))
+* **session:** use the engine's DynamicCollection in BLiteSession ([#335](https://www.github.com/EntglDb/BLite/issues/335)) ([7aa35cc](https://www.github.com/EntglDb/BLite/commit/7aa35cc29345f102000076228e403ceea7c0a4be))
+* **session:** wait for the rollback in BLiteSession.Dispose ([#334](https://www.github.com/EntglDb/BLite/issues/334)) ([2cd84cb](https://www.github.com/EntglDb/BLite/commit/2cd84cbfed93bdc4fda41b996ad264dccc2482f8))
+* **storage:** a partial PageFileConfig gets LockTimeout.Default, not Immediate ([#329](https://www.github.com/EntglDb/BLite/issues/329)) ([0ca87e0](https://www.github.com/EntglDb/BLite/commit/0ca87e0814790d64b307de3e7f7292858ef7de5d))
+* **storage:** detect write-write conflicts at commit ([#310](https://www.github.com/EntglDb/BLite/issues/310)) ([8b63c7c](https://www.github.com/EntglDb/BLite/commit/8b63c7c9083b9016e47cb155eb80f5a2759f6290))
+* **wal:** sync the WAL before frees and truncation; opt-in per-commit sync ([#336](https://www.github.com/EntglDb/BLite/issues/336)) ([4e99e9d](https://www.github.com/EntglDb/BLite/commit/4e99e9da1d9edb9000f707ae543fc7800f154837))
+
 <a name="5.3.0"></a>
 ## [5.3.0](https://www.github.com/EntglDb/BLite/releases/tag/v5.3.0) (2026-10-18)
 
