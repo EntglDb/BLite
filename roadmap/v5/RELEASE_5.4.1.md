@@ -28,4 +28,4 @@ A patch for two bugs that lose data or return wrong results without an error: op
 - [x] #346 — `$nearVector` through the vector index — #351
 - [x] #347 — diagnosis corrected on the issue; `LockTimeout.Default` documented on slow storage — #352 (the fix stays open)
 - [x] Release 5.4.1
-- [ ] After release: replace the `$nearVector` warning on the website (`BLite.Website`, `src/views/docs/BLQL.vue`)
+- [x] After release: replace the `$nearVector` warning on the website (`BLite.Website`, `src/views/docs/BLQL.vue`) — EntglDb/BLite.Website#6; site moved to 5.4.1 in EntglDb/BLite.Website#7 and EntglDb/BLite.Website#8
