@@ -22,7 +22,7 @@ public partial class EvoV2DbContext : DocumentDbContext
     public EvoV2DbContext(string path) : base(path) => InitializeCollections();
 }
 
-/// <summary>Declares only collection B (A becomes an orphan and is dropped on open).</summary>
+/// <summary>Declares only collection B (A becomes an orphan: kept on open, listed by ListOrphanCollections).</summary>
 public partial class EvoOnlyBDbContext : DocumentDbContext
 {
     public DocumentCollection<ObjectId, EvoB> B { get; set; } = null!;

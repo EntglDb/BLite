@@ -247,13 +247,13 @@ public class TruncateDropCollectionTests : IDisposable
         Assert.Equal(1, count);
     }
 
-    // ── Orphan-collection pruning ──────────────────────────────────────────────
+    // ── Orphan collections (#348: kept on open, dropped only on request) ─────────
 
     [Fact]
-    public async Task Context_Initialization_DropsOrphanCollections()
+    public async Task Context_Initialization_KeepsOrphanCollections_UntilDroppedExplicitly()
     {
-        // Step 1: seed the database with a collection that is NOT registered
-        // in TestDbContext ("legacy_col") alongside one that IS ("users").
+        // Seed the database with a collection that is NOT registered in TestDbContext
+        // ("legacy_col") alongside one that IS ("users").
         using (var engine = new BLiteEngine(_dbPath))
         {
             var legacy = engine.GetOrCreateCollection("legacy_col");
@@ -265,24 +265,28 @@ public class TruncateDropCollectionTests : IDisposable
             await users.InsertAsync(u);
         }
 
-        // Verify the orphan exists before we open the context.
+        // Opening TestDbContext (knows "users" but NOT "legacy_col") must not drop anything.
+        using (var db = new TestDbContext(_dbPath))
+        {
+            int count = 0;
+            await foreach (var _ in db.Users.FindAllAsync())
+                count++;
+            Assert.Equal(1, count);
+            Assert.Contains("legacy_col", db.ListOrphanCollections());
+        }
+
         using (var engineCheck = new BLiteEngine(_dbPath))
         {
             Assert.Contains("legacy_col", engineCheck.ListCollections());
         }
 
-        // Step 2: open TestDbContext (knows "users" and many others, but NOT "legacy_col").
-        // The constructor must automatically drop "legacy_col" as an orphan.
+        // Explicit pruning drops it and reports it.
         using (var db = new TestDbContext(_dbPath))
         {
-            // The context's own collection must still be intact.
-            int count = 0;
-            await foreach (var _ in db.Users.FindAllAsync())
-                count++;
-            Assert.Equal(1, count);
+            Assert.Contains("legacy_col", db.DropOrphanCollections());
+            Assert.Empty(db.ListOrphanCollections());
         }
 
-        // Step 3: reopen via raw engine and verify the orphan is gone.
         using (var engine2 = new BLiteEngine(_dbPath))
         {
             var collections = engine2.ListCollections();
@@ -290,7 +294,6 @@ public class TruncateDropCollectionTests : IDisposable
             Assert.Contains("users", collections);
         }
     }
-
 
     [Fact]
     public async Task Collection_TruncateAsync_DeletesAllDocuments()

@@ -96,7 +96,7 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             OnModelCreating(modelBuilder);
             _model = modelBuilder.GetEntityBuilders();
             InitializeCollections();
-            DropOrphanCollections();
+            ReportOrphanCollections();
             RunGdprStrictValidation(kvOptions);
         }
         catch
@@ -168,7 +168,7 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             OnModelCreating(modelBuilder);
             _model = modelBuilder.GetEntityBuilders();
             InitializeCollections();
-            DropOrphanCollections();
+            ReportOrphanCollections();
             RunGdprStrictValidation(kvOptions);
         }
         catch
@@ -228,7 +228,7 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             OnModelCreating(modelBuilder);
             _model = modelBuilder.GetEntityBuilders();
             InitializeCollections();
-            DropOrphanCollections();
+            ReportOrphanCollections();
             RunGdprStrictValidation(kvOptions);
         }
         catch
@@ -309,6 +309,7 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
         }
 
         var collection = new DocumentCollection<TId, T>(_storage, holder, mapper, customName, _freeSpaceIndexes.GetIndex());
+        DeclareCollectionName(collection.CollectionName);
 
         if (builder != null)
         {
@@ -332,36 +333,111 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
         // Derived classes can override to initialize collections
     }
 
-    /// <summary>
-    /// Drops any collections that exist in the underlying database but are not
-    /// registered in this context. Called automatically at construction time so
-    /// the database stays in sync with the schema defined by the <see cref="DocumentDbContext"/>.
-    /// </summary>
-    private void DropOrphanCollections()
+    private void DeclareCollectionName(string name)
     {
-        if (_storage == null) return; // parameterless remote-context constructor
+        lock (_declaredCollectionNamesLock)
+            _declaredCollectionNames.Add(name);
+    }
+
+    /// <summary>
+    /// Lists the collections stored in the database file that this context does not declare:
+    /// collections of entities removed from the model, created by another context or another
+    /// build of the application sharing the file, or created with <see cref="BLiteEngine"/>.
+    /// Nothing is changed. Opening a context never drops these collections; it only reports them
+    /// with a trace warning. Use this method to decide whether to call
+    /// <see cref="DropOrphanCollections"/>.
+    /// </summary>
+    /// <returns>The names of the undeclared collections, in catalog order.</returns>
+    /// <exception cref="ObjectDisposedException">The context has been disposed.</exception>
+    /// <exception cref="NotSupportedException">
+    /// The context is a remote client context, which has no local storage to inspect.
+    /// </exception>
+    public IReadOnlyList<string> ListOrphanCollections()
+    {
+        ThrowIfOrphanApiUnavailable();
+        using var openLock = _storage.EnterOpenLock();
+        return GetOrphanCollectionsMetadata().Select(m => m.Name).ToList();
+    }
+
+    /// <summary>
+    /// Drops every collection stored in the database file that this context does not declare
+    /// (see <see cref="ListOrphanCollections"/>): frees its pages, deletes its catalog entry and,
+    /// in multi-file mode, its dedicated file. The data is lost.
+    /// <para>
+    /// Opening a context never does this: call it explicitly, for example in a migration step,
+    /// when the context is known to describe the whole database. Do not call it when other
+    /// contexts, other builds of the application or <see cref="BLiteEngine"/> code keep
+    /// collections in the same file, and never while another process or context has one of
+    /// those collections open.
+    /// </para>
+    /// <para>
+    /// A collection created by a newer BLite version with features this version cannot maintain
+    /// is kept and not returned: dropping it would destroy that version's data.
+    /// </para>
+    /// </summary>
+    /// <returns>The names of the collections that were dropped.</returns>
+    /// <exception cref="ObjectDisposedException">The context has been disposed.</exception>
+    /// <exception cref="NotSupportedException">
+    /// The context is a remote client context, which has no local storage to prune.
+    /// </exception>
+    public IReadOnlyList<string> DropOrphanCollections()
+    {
+        ThrowIfOrphanApiUnavailable();
 
         // Multi-process mode: reads and rewrites the catalog under the open lock (#216).
         using var openLock = _storage.EnterOpenLock();
 
-        // Build the set of collection names that this context knows about.
-        var registeredNames = new HashSet<string>(
-            _mapperRegistry.Values.Select(m => m.CollectionName),
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (var metadata in _storage.GetAllCollectionsMetadata())
+        var dropped = new List<string>();
+        foreach (var metadata in GetOrphanCollectionsMetadata())
         {
-            if (registeredNames.Contains(metadata.Name)) continue;
-
             // Created by a newer version with features this one cannot maintain: dropping it would
             // destroy that version's data (and leak the pages this one cannot find), so leave it.
             if (!CollectionFeatures.CanWrite(metadata)) continue;
 
-            // Orphan — free its pages, delete its metadata, and remove any per-collection file.
+            // Free pages before deleting metadata (FreeCollectionPages reads the metadata), then
+            // remove any per-collection file.
             _storage.FreeCollectionPagesCore(metadata.Name, _freeSpaceIndexes.InvalidatePages);
             _storage.DeleteCollectionMetadata(metadata.Name);
             _storage.DropCollectionFile(metadata.Name);
+            dropped.Add(metadata.Name);
         }
+        return dropped;
+    }
+
+    private void ThrowIfOrphanApiUnavailable()
+    {
+        if (_disposed) throw new ObjectDisposedException(GetType().Name);
+        if (_storage == null)
+            throw new NotSupportedException("A remote context has no local database file: its collections are managed by the server.");
+    }
+
+    // Caller holds the open lock.
+    private List<CollectionMetadata> GetOrphanCollectionsMetadata()
+    {
+        HashSet<string> declared;
+        lock (_declaredCollectionNamesLock)
+            declared = new HashSet<string>(_declaredCollectionNames, StringComparer.OrdinalIgnoreCase);
+
+        return _storage.GetAllCollectionsMetadata().Where(m => !declared.Contains(m.Name)).ToList();
+    }
+
+    /// <summary>
+    /// Reports with a trace warning the collections in the file that this context does not
+    /// declare, the way undeclared indexes are reported (#191). They are kept: a context cannot
+    /// tell a collection removed from its model from one another context or build uses (#348).
+    /// </summary>
+    private void ReportOrphanCollections()
+    {
+        if (_storage == null) return; // parameterless remote-context constructor
+
+        List<CollectionMetadata> orphans;
+        using (_storage.EnterOpenLock())
+            orphans = GetOrphanCollectionsMetadata();
+        if (orphans.Count == 0) return;
+
+        System.Diagnostics.Trace.TraceWarning(
+            $"BLite: {GetType().Name} does not declare the collection(s) {string.Join(", ", orphans.Select(m => "'" + m.Name + "'"))} " +
+            "stored in the database file. They are kept; call DropOrphanCollections() if they are no longer needed.");
     }
 
     /// <summary>
@@ -400,6 +476,12 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
     // after construction; no concurrent mutation occurs.
     private readonly Dictionary<Type, IDocumentMapper> _mapperRegistry = new();
     private readonly Dictionary<Type, Func<CancellationToken, Task<int>>> _truncateCallbacks = new();
+
+    // Storage names of the collections this context has opened: the ones created in
+    // InitializeCollections plus any opened later through CreateSessionCollection. Uses the
+    // effective name (ToCollection override included), not the mapper's default (#348).
+    private readonly HashSet<string> _declaredCollectionNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _declaredCollectionNamesLock = new();
 
     /// <summary>
     /// Override to configure the model using Fluent API.
@@ -475,6 +557,7 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
         // without reflection.  Populated once during InitializeCollections (single-threaded
         // constructor path) and only read on the hot path afterwards.
         _mapperRegistry[typeof(T)] = mapper;
+        DeclareCollectionName(collection.CollectionName);
         var col = collection;                                    // close over typed instance
         _truncateCallbacks[typeof(T)] = ct => col.TruncateAsync(ct);
 

@@ -193,11 +193,21 @@ public class RequiredFeaturesTests : IDisposable
         RequireFeatures("written_by_newer", FutureIndex);
 
         using (var db = new TestDbContext(_dbPath))
+        {
             Assert.Equal(2, await db.Users.AsQueryable().CountAsync());
+
+            // Both are listed as undeclared, but explicit pruning drops only the plain one.
+            var orphans = db.ListOrphanCollections();
+            Assert.Contains("written_by_newer", orphans, StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("plain_orphan", orphans, StringComparer.OrdinalIgnoreCase);
+            var dropped = db.DropOrphanCollections();
+            Assert.Contains("plain_orphan", dropped, StringComparer.OrdinalIgnoreCase);
+            Assert.DoesNotContain("written_by_newer", dropped, StringComparer.OrdinalIgnoreCase);
+        }
 
         using var storage = new StorageEngine(_dbPath, PageFileConfig.Default);
         Assert.NotNull(storage.GetCollectionMetadata("written_by_newer"));
-        Assert.Null(storage.GetCollectionMetadata("plain_orphan")); // unchanged behaviour for the rest
+        Assert.Null(storage.GetCollectionMetadata("plain_orphan"));
     }
 
     // ── Dynamic collections and the engine ───────────────────────────────────
