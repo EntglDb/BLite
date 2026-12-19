@@ -23,8 +23,9 @@ A patch for two bugs that lose data or return wrong results without an error: op
 
 ## Work, in order
 
-- [ ] Dependencies (merge first: the build fails on NU1903 without it)
-- [ ] #348 — explicit orphan-collection pruning, safe default on open
-- [ ] #346 — `$nearVector` through the vector index
-- [ ] #347 — correct the diagnosis on the issue; document `LockTimeout.Default` on slow storage
-- [ ] Release 5.4.1
+- [x] Dependencies — #349 (merged first: the build failed on NU1903 without it)
+- [x] #348 — explicit orphan-collection pruning, safe default on open — #350
+- [x] #346 — `$nearVector` through the vector index — #351
+- [x] #347 — diagnosis corrected on the issue; `LockTimeout.Default` documented on slow storage — #352 (the fix stays open)
+- [x] Release 5.4.1
+- [ ] After release: replace the `$nearVector` warning on the website (`BLite.Website`, `src/views/docs/BLQL.vue`)

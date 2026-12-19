@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="5.4.1"></a>
+## [5.4.1](https://www.github.com/EntglDb/BLite/releases/tag/v5.4.1) (2026-12-19)
+
+### Upgrade notes
+
+* **Undeclared collections are kept ([#348](https://www.github.com/EntglDb/BLite/issues/348)).** Opening a `DocumentDbContext` no longer deletes the collections in the file that the context does not declare. Before, a subset or diagnostic context, an older build of the app, a second context sharing the file, or collections created with `BLiteEngine` lost their data silently on open. They are now kept and reported with a trace warning. `ListOrphanCollections()` lists them; if you relied on the old pruning, call `DropOrphanCollections()` explicitly, for example in a migration step. It returns the names it dropped.
+* **`$nearVector` searches ([#346](https://www.github.com/EntglDb/BLite/issues/346)).** A BLQL `$nearVector` now returns the k nearest documents from the field's vector index, nearest first; other `$and` conditions filter those k. Before, it matched every document. The query now throws if the field has no vector index, if `$metric` or the vector's dimensions differ from the index, or if `$nearVector` sits inside `$or`, `$nor`, `$not` or `$elemMatch`. `$metric` is optional and defaults to the index's metric.
+* **Lock timeouts on slow storage ([#347](https://www.github.com/EntglDb/BLite/issues/347)).** `LockTimeout.Default` (500 ms) assumes fast storage: on a disk that can take more than half a second to sync, an insert with no concurrency of its own can time out while a checkpoint writes. Use a longer timeout there, for example `LockTimeout.From(30_000, 30_000)`.
+* **Dependencies.** System.Text.Json, System.Threading.Channels and Microsoft.Extensions.* move to 10.0.16; System.Text.Json 10.0.3 had two high-severity advisories ([#349](https://www.github.com/EntglDb/BLite/issues/349)).
+
+### Bug Fixes
+
+* **blql:** run $nearVector on the vector index ([#351](https://www.github.com/EntglDb/BLite/issues/351)) ([93af375](https://www.github.com/EntglDb/BLite/commit/93af375fb43193783eab32a3abfdc065be658e0c))
+* **core:** stop dropping undeclared collections when a DocumentDbContext opens ([#350](https://www.github.com/EntglDb/BLite/issues/350)) ([2a34617](https://www.github.com/EntglDb/BLite/commit/2a34617aaed7fc7ce746a1ade5e13218fa67378b))
+
 <a name="5.4.0"></a>
 ## [5.4.0](https://www.github.com/EntglDb/BLite/releases/tag/v5.4.0) (2026-12-03)
 
