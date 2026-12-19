@@ -83,6 +83,13 @@ public readonly struct LockTimeout : IEquatable<LockTimeout>
     /// but short enough to fail-fast when the engine is saturated rather than leaving
     /// threads blocked for seconds, starving the thread-pool.
     /// </para>
+    /// <para>
+    /// It assumes fast storage. Writes made by the engine itself, such as a checkpoint copying
+    /// pages to the data file, count against the same timeout. On storage that can take more
+    /// than half a second to sync (slow flash, a busy VM or CI runner), an insert with no
+    /// concurrency of its own can fail with a <see cref="TimeoutException"/>. Use a longer
+    /// timeout there, for example <c>LockTimeout.From(30_000, 30_000)</c>.
+    /// </para>
     /// </summary>
     public static LockTimeout Default => DefaultOverride ?? new() { ReadTimeoutMs = 500, WriteTimeoutMs = 500, MaxConcurrentWriters = 96 };
 
