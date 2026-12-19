@@ -525,28 +525,25 @@ public class BlqlNewFiltersTests : IDisposable
     // ══════════════════════════════════════════════════════════════════════════
 
     [Fact]
-    public void NearVector_Fluent_AlwaysMatchesPostHoc()
+    public void NearVector_Fluent_WithoutVectorIndex_Throws()
     {
-        // $nearVector is index-accelerated; Matches() returns true for any document
+        // $nearVector runs on a vector index (#346); "items" has none on "embedding".
         var filter = BlqlFilter.NearVector("embedding", [0.1f, 0.2f, 0.3f], 5);
-        var names = QueryNames(filter);
-        Assert.Equal(5, names.Count); // all 5 docs match
+        Assert.Throws<InvalidOperationException>(() => QueryNames(filter));
     }
 
     [Fact]
-    public void NearVector_Parser()
+    public void NearVector_Parser_WithoutVectorIndex_Throws()
     {
         var filter = BlqlFilterParser.Parse(
             """{ "embedding": { "$nearVector": { "$vector": [0.1, 0.2, 0.3], "$k": 3, "$metric": "cosine" } } }""");
-        // Just verify it parses without error and Matches returns true
-        var names = QueryNames(filter);
-        Assert.Equal(5, names.Count);
+        Assert.Throws<InvalidOperationException>(() => QueryNames(filter));
     }
 
     [Fact]
     public void NearVector_Parser_DefaultMetric()
     {
-        // Omit $metric — should default to "cosine"
+        // Omit $metric — the query uses the vector index's metric
         var filter = BlqlFilterParser.Parse(
             """{ "embedding": { "$nearVector": { "$vector": [1.0, 2.0], "$k": 2 } } }""");
         Assert.NotNull(filter);

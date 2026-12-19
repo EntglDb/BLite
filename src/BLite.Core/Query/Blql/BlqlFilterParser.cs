@@ -391,6 +391,7 @@ public static class BlqlFilterParser
 
     /// <summary>
     /// Parses { "$nearVector": { "$vector": [...], "$k": 10, "$metric": "cosine" } }.
+    /// <c>$k</c> defaults to 10; without <c>$metric</c> the query uses the vector index's metric.
     /// </summary>
     private static BlqlFilter ParseNearVector(string field, JsonElement val)
     {
@@ -399,7 +400,7 @@ public static class BlqlFilterParser
 
         float[]? vector = null;
         int k = 10;
-        string metric = "cosine";
+        string? metric = null;
 
         foreach (var prop in val.EnumerateObject())
         {
@@ -410,22 +411,30 @@ public static class BlqlFilterParser
                         throw new FormatException("$nearVector.$vector must be an array of numbers");
                     var floats = new List<float>();
                     foreach (var el in prop.Value.EnumerateArray())
-                        floats.Add(el.GetSingle());
+                    {
+                        if (el.ValueKind != JsonValueKind.Number || !el.TryGetSingle(out var f) || float.IsInfinity(f))
+                            throw new FormatException("$nearVector.$vector must be an array of numbers");
+                        floats.Add(f);
+                    }
                     vector = floats.ToArray();
                     break;
                 case "$k":
-                    k = prop.Value.GetInt32();
+                    if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out k) || k < 1)
+                        throw new FormatException("$nearVector.$k must be an integer of at least 1");
                     break;
                 case "$metric":
-                    metric = prop.Value.GetString() ?? "cosine";
+                    if (prop.Value.ValueKind != JsonValueKind.String
+                        || !BlqlFilter.TryParseVectorMetric(prop.Value.GetString()!, out _))
+                        throw new FormatException("$nearVector.$metric must be \"cosine\", \"l2\" (\"euclidean\") or \"dotproduct\" (\"dot\")");
+                    metric = prop.Value.GetString();
                     break;
                 default:
                     throw new FormatException($"Unknown $nearVector property: {prop.Name}");
             }
         }
 
-        if (vector == null)
-            throw new FormatException("$nearVector requires $vector array");
+        if (vector == null || vector.Length == 0)
+            throw new FormatException("$nearVector requires a non-empty $vector array");
 
         return BlqlFilter.NearVector(field, vector, k, metric);
     }

@@ -121,7 +121,7 @@ var docs = col.Query()
 - **Arithmetic**: `$mod` — modulo check with zero-divisor protection at parse time.
 - **Logical**: `$and`, `$or`, `$nor`, `$not` (top-level) and `$not` (field-level condition negation). Implicit AND for multiple top-level fields.
 - **Geospatial**: `$geoWithin` (bounding box) and `$geoNear` (Haversine radius in km).
-- **Vector**: `$nearVector` — index-accelerated ANN search via HNSW.
+- **Vector**: `$nearVector` — the k nearest documents from the field's HNSW vector index, nearest first.
 - **Security-hardened**: Unknown `$` operators throw `FormatException`. Every operator validates its JSON type. `$mod` divisor=0 rejected at parse time. ReDoS protected via `NonBacktracking`. 252 dedicated security tests.
 
 ### 🤖 AI-Ready Vector Search
@@ -1139,6 +1139,8 @@ var docs = col.Query()
 | JSON syntax | C# equivalent | Description |
 |:---|:---|:---|
 | `{ "emb": { "$nearVector": { "$vector": [...], "$k": 10, "$metric": "cosine" } } }` | `BlqlFilter.NearVector("emb", vector, k: 10)` | HNSW ANN similarity search |
+
+`$nearVector` runs on the field's vector index (`CreateVectorIndexAsync`) and returns the `$k` nearest documents, nearest first. `$k` defaults to 10; `$metric` (`cosine`, `l2`/`euclidean`, `dotproduct`/`dot`) is optional and must match the index's metric. The other conditions of an `$and` filter those k documents, so fewer than k may remain; `Sort` reorders them, then `Skip`/`Take` apply, and `Count` counts them. The query throws if the field has no vector index, if the metric or the vector's dimensions differ from the index, if there is more than one `$nearVector`, or if it sits inside `$or`, `$nor`, `$not` or `$elemMatch`.
 
 Multiple top-level fields in one JSON object produce an implicit AND:
 ```json
