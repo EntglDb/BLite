@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using BLite.Bson;
+using BLite.Core.Indexing;
 
 namespace BLite.Core.Query.Blql;
 
@@ -229,11 +230,47 @@ public abstract class BlqlFilter
 
     /// <summary>
     /// Vector similarity search. { field: { "$nearVector": { "$vector": [...], "$k": 10 } } }
-    /// Note: this filter is evaluated post-hoc on documents; the HNSW index acceleration
-    /// is handled by the query optimizer / execution layer.
+    /// A <see cref="BlqlQuery"/> runs it on the field's vector index (see
+    /// <see cref="DynamicCollection.CreateVectorIndexAsync"/>) and returns the <paramref name="k"/>
+    /// nearest documents, nearest first; the other conditions of an <c>$and</c> filter those k
+    /// documents, so fewer than k may remain. The query throws if the field has no vector index,
+    /// if <paramref name="metric"/> differs from the index's metric, or if <c>$nearVector</c> sits
+    /// inside <c>$or</c>, <c>$nor</c>, <c>$not</c> or <c>$elemMatch</c>.
     /// </summary>
-    public static BlqlFilter NearVector(string field, float[] vector, int k, string metric = "cosine")
-        => new NearVectorFilter(field, vector, k, metric);
+    /// <param name="field">The vector field; it needs a vector index.</param>
+    /// <param name="vector">The query vector, as long as the index's dimensions.</param>
+    /// <param name="k">Number of nearest documents to take from the index (at least 1).</param>
+    /// <param name="metric">
+    /// <c>"cosine"</c>, <c>"l2"</c> (or <c>"euclidean"</c>) or <c>"dotproduct"</c> (or <c>"dot"</c>);
+    /// <c>null</c> (the default) uses the index's metric.
+    /// </param>
+    public static BlqlFilter NearVector(string field, float[] vector, int k, string? metric = null)
+    {
+        if (field == null) throw new ArgumentNullException(nameof(field));
+        if (vector == null) throw new ArgumentNullException(nameof(vector));
+        if (vector.Length == 0) throw new ArgumentException("$nearVector requires a non-empty vector.", nameof(vector));
+        if (k < 1) throw new ArgumentOutOfRangeException(nameof(k), "$nearVector $k must be at least 1.");
+        VectorMetric? parsed = null;
+        if (metric != null)
+            parsed = TryParseVectorMetric(metric, out var m)
+                ? m
+                : throw new ArgumentException($"Unknown $nearVector metric '{metric}': use cosine, l2 (euclidean) or dotproduct (dot).", nameof(metric));
+        return new NearVectorFilter(field, vector, k, metric, parsed);
+    }
+
+    /// <summary>Maps a BLQL <c>$metric</c> name to a <see cref="VectorMetric"/> (case-insensitive).</summary>
+    internal static bool TryParseVectorMetric(string name, out VectorMetric metric)
+    {
+        switch (name.ToLowerInvariant())
+        {
+            case "cosine": metric = VectorMetric.Cosine; return true;
+            case "l2":
+            case "euclidean": metric = VectorMetric.L2; return true;
+            case "dotproduct":
+            case "dot": metric = VectorMetric.DotProduct; return true;
+            default: metric = default; return false;
+        }
+    }
 
     // ── Factory: range helpers ─────────────────────────────────────────────
 
@@ -284,6 +321,53 @@ public abstract class BlqlFilter
     {
         candidate = default;
         return false;
+    }
+
+    /// <summary>True if this filter or one nested in it is a <c>$nearVector</c>.</summary>
+    internal virtual bool ContainsNearVector => false;
+
+    /// <summary>
+    /// Splits the <c>$nearVector</c> off <paramref name="filter"/>: returns the other conditions,
+    /// which the query applies to the documents the vector index returns. A <c>$nearVector</c> is
+    /// served only as the filter itself or as a term of an <c>$and</c> (at any depth of <c>$and</c>).
+    /// </summary>
+    /// <exception cref="NotSupportedException">
+    /// More than one <c>$nearVector</c>, or one inside <c>$or</c>, <c>$nor</c>, <c>$not</c> or <c>$elemMatch</c>.
+    /// </exception>
+    internal static BlqlFilter SplitNearVector(BlqlFilter filter, out VectorSearchCandidate? candidate)
+    {
+        candidate = null;
+        if (!filter.ContainsNearVector) return filter;
+        var rest = new List<BlqlFilter>();
+        CollectAndTerms(filter, rest, ref candidate);
+        return rest.Count switch
+        {
+            0 => Empty,
+            1 => rest[0],
+            _ => new LogicalFilter(LogicalOp.And, rest.ToArray())
+        };
+    }
+
+    private static void CollectAndTerms(BlqlFilter filter, List<BlqlFilter> rest, ref VectorSearchCandidate? candidate)
+    {
+        switch (filter)
+        {
+            case NearVectorFilter nv:
+                if (candidate != null)
+                    throw new NotSupportedException("A BLQL query can hold only one $nearVector.");
+                candidate = new VectorSearchCandidate(nv.Field, nv.Vector, nv.K, nv.ParsedMetric);
+                return;
+            case LogicalFilter { Op: LogicalOp.And } andFilter when andFilter.ContainsNearVector:
+                foreach (var term in andFilter.Filters) CollectAndTerms(term, rest, ref candidate);
+                return;
+            default:
+                if (filter.ContainsNearVector)
+                    throw new NotSupportedException(
+                        "$nearVector runs on a vector index and can only be the whole filter or a term of $and, "
+                        + "not inside $or, $nor, $not or $elemMatch.");
+                rest.Add(filter);
+                return;
+        }
     }
 
     // ── Internal node types ────────────────────────────────────────────────
@@ -461,6 +545,11 @@ public abstract class BlqlFilter
             _filters = filters;
         }
 
+        public LogicalOp Op => _op;
+        public BlqlFilter[] Filters => _filters;
+
+        internal override bool ContainsNearVector => _filters.Any(f => f.ContainsNearVector);
+
         public override bool Matches(BsonDocument document)
         {
             return _op switch
@@ -516,6 +605,8 @@ public abstract class BlqlFilter
         public override bool Matches(BsonDocument document) => !_inner.Matches(document);
 
         internal override bool MatchesValue(string field, BsonValue value) => !_inner.MatchesValue(field, value);
+
+        internal override bool ContainsNearVector => _inner.ContainsNearVector;
 
         public override string ToString() => $"{{ \"$not\": {_inner} }}";
     }
@@ -664,6 +755,8 @@ public abstract class BlqlFilter
             _field = field.ToLowerInvariant();
             _condition = condition;
         }
+
+        internal override bool ContainsNearVector => _condition.ContainsNearVector;
 
         public override bool Matches(BsonDocument document)
         {
@@ -837,48 +930,49 @@ public abstract class BlqlFilter
         private readonly string _field;
         private readonly float[] _vector;
         private readonly int _k;
-        private readonly string _metric;
+        private readonly string? _metric;
+        private readonly VectorMetric? _parsedMetric;
 
-        public NearVectorFilter(string field, float[] vector, int k, string metric)
+        public NearVectorFilter(string field, float[] vector, int k, string? metric, VectorMetric? parsedMetric)
         {
             _field = field.ToLowerInvariant();
             _vector = vector;
             _k = k;
             _metric = metric;
+            _parsedMetric = parsedMetric;
         }
 
-        /// <summary>
-        /// The field name for the vector index.
-        /// </summary>
+        /// <summary>The field name for the vector index.</summary>
         public string Field => _field;
 
-        /// <summary>
-        /// The query vector.
-        /// </summary>
+        /// <summary>The query vector.</summary>
         public float[] Vector => _vector;
 
-        /// <summary>
-        /// The number of nearest neighbors to retrieve.
-        /// </summary>
+        /// <summary>The number of nearest neighbors to retrieve.</summary>
         public int K => _k;
 
-        /// <summary>
-        /// The distance metric (e.g. "cosine", "euclidean").
-        /// </summary>
-        public string Metric => _metric;
+        /// <summary>The distance metric as written, or <c>null</c> for the index's metric.</summary>
+        public string? Metric => _metric;
+
+        /// <summary>The requested metric, or <c>null</c> for the index's metric.</summary>
+        public VectorMetric? ParsedMetric => _parsedMetric;
+
+        internal override bool ContainsNearVector => true;
 
         public override bool Matches(BsonDocument document)
         {
-            // $nearVector is an index-accelerated operator.
-            // Post-hoc evaluation: always true (documents are pre-filtered by the index layer).
-            // If the engine falls back to scan, we cannot recompute HNSW here.
-            return true;
+            // Nearness is relative to the other documents: it is decided by the vector index, not
+            // per document. BlqlQuery splits this filter off before evaluating the rest (#346).
+            throw new NotSupportedException(
+                $"$nearVector on '{_field}' cannot be evaluated on a single document: run it in a BLQL query "
+                + "on a collection with a vector index on that field.");
         }
 
         public override string ToString()
         {
             var vecStr = string.Join(", ", _vector.Select(v => v.ToString(CultureInfo.InvariantCulture)));
-            return $"{{ \"{_field}\": {{ \"$nearVector\": {{ \"$vector\": [{vecStr}], \"$k\": {_k}, \"$metric\": \"{_metric}\" }} }} }}";
+            var metric = _metric == null ? "" : $", \"$metric\": \"{_metric}\"";
+            return $"{{ \"{_field}\": {{ \"$nearVector\": {{ \"$vector\": [{vecStr}], \"$k\": {_k}{metric} }} }} }}";
         }
     }
 }

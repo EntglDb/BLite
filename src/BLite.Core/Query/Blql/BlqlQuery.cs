@@ -171,8 +171,15 @@ public sealed class BlqlQuery
     public async Task<int> CountAsync(CancellationToken cancellationToken = default)
     {
         int count = 0;
-        await foreach (var doc in GetScanSource(_filter, cancellationToken).WithCancellation(cancellationToken))
-            if (_filter.Matches(doc)) count++;
+        var filter = BlqlFilter.SplitNearVector(_filter, out var vector);
+        if (vector != null)
+        {
+            await foreach (var _ in VectorSearchSource(vector, filter, cancellationToken).WithCancellation(cancellationToken).ConfigureAwait(false))
+                count++;
+            return count;
+        }
+        await foreach (var doc in GetScanSource(filter, cancellationToken).WithCancellation(cancellationToken))
+            if (filter.Matches(doc)) count++;
         return count;
     }
 
@@ -219,11 +226,13 @@ public sealed class BlqlQuery
     public async Task<bool> AnyAsync(CancellationToken cancellationToken = default)
     {
         // Skip and Take narrow the result (#266); the sort cannot change whether one is left.
+        var filter = BlqlFilter.SplitNearVector(_filter, out var vector);
         if (_take == 0) return false;
         int toSkip = _skip;
-        await foreach (var doc in GetScanSource(_filter, cancellationToken).WithCancellation(cancellationToken))
+        var source = vector != null ? VectorSearchSource(vector, filter, cancellationToken) : GetScanSource(filter, cancellationToken);
+        await foreach (var doc in source.WithCancellation(cancellationToken))
         {
-            if (!_filter.Matches(doc)) continue;
+            if (vector == null && !filter.Matches(doc)) continue;
             if (toSkip == 0) return true;
             toSkip--;
         }
@@ -239,7 +248,30 @@ public sealed class BlqlQuery
     public async IAsyncEnumerable<BsonDocument> AsAsyncEnumerable(
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var filterRef = _filter;
+        var filterRef = BlqlFilter.SplitNearVector(_filter, out var vector);
+
+        if (vector != null)
+        {
+            // $nearVector (#346): the k nearest documents from the vector index, nearest first,
+            // then the other conditions. A sort reorders them (ties keep distance order).
+            var hits = new List<BsonDocument>();
+            await foreach (var doc in VectorSearchSource(vector, filterRef, ct).WithCancellation(ct).ConfigureAwait(false))
+                hits.Add(doc);
+            IEnumerable<BsonDocument> nearest = _sort != null
+                ? System.Linq.Enumerable.OrderBy(hits, d => d, new ComparisonComparer<BsonDocument>(_sort.ToComparison()))
+                : hits;
+
+            int vs = 0, vt = 0;
+            foreach (var doc in nearest)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (vs < _skip) { vs++; continue; }
+                if (_take.HasValue && vt >= _take.Value) yield break;
+                yield return _projection.IsIdentity ? doc : _collection.ProjectDocument(doc, _projection);
+                vt++;
+            }
+            yield break;
+        }
 
         if (_sort != null)
         {
@@ -332,6 +364,22 @@ public sealed class BlqlQuery
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────
+
+    // The k nearest documents of a $nearVector, nearest first, that match the rest of the filter.
+    // Throws if the field has no vector index or the index cannot serve the request.
+    private async IAsyncEnumerable<BsonDocument> VectorSearchSource(
+        VectorSearchCandidate vector,
+        BlqlFilter residual,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var indexName = _collection.FindVectorIndexForBlql(vector.Field, vector.Vector.Length, vector.Metric);
+        await foreach (var doc in _collection.VectorSearchAsync(indexName, vector.Vector, vector.K).WithCancellation(ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (residual.Matches(doc)) yield return doc;
+        }
+    }
+
     // Returns the narrowest possible document source for the given filter:
     // uses a B-tree secondary index range scan when one exists for the filter field,
     // otherwise falls back to a full collection scan. Callers must apply the filter

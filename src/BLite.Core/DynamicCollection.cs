@@ -1271,6 +1271,43 @@ public sealed class DynamicCollection : IDisposable
     }
 
     /// <summary>
+    /// Returns the name of the vector index that serves a BLQL <c>$nearVector</c> on
+    /// <paramref name="fieldPath"/>: one with <paramref name="metric"/> when given, otherwise the
+    /// first on the field.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No vector index on the field, or none with the requested metric.</exception>
+    /// <exception cref="ArgumentException">The query vector does not have the index's dimensions.</exception>
+    internal string FindVectorIndexForBlql(string fieldPath, int dimensions, VectorMetric? metric)
+    {
+        string? name = null;
+        DynamicSecondaryIndex? found = null;
+        foreach (var (n, entry) in _secondaryIndexes)
+        {
+            if (entry.Kind != DynamicIndexKind.Vector || entry.Vector == null
+                || !string.Equals(entry.FieldPath, fieldPath, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (found == null || (metric.HasValue && entry.Options.Metric == metric.Value && found.Options.Metric != metric.Value))
+            {
+                name = n;
+                found = entry;
+            }
+        }
+
+        if (found == null)
+            throw new InvalidOperationException(
+                $"$nearVector on '{fieldPath}' needs a vector index on that field, and collection '{_collectionName}' has none: "
+                + $"create one with CreateVectorIndexAsync(\"{fieldPath}\", dimensions, metric).");
+        if (metric.HasValue && found.Options.Metric != metric.Value)
+            throw new InvalidOperationException(
+                $"$nearVector on '{fieldPath}' asks for metric {metric.Value}, but vector index '{name}' uses {found.Options.Metric}: "
+                + "omit $metric to use the index's metric, or create a vector index with the metric you need.");
+        if (dimensions != found.Options.Dimensions)
+            throw new ArgumentException(
+                $"$nearVector on '{fieldPath}' has a vector of {dimensions} dimensions, but vector index '{name}' has {found.Options.Dimensions}.");
+        return name!;
+    }
+
+    /// <summary>
     /// Performs a vector similarity search using the named vector index.
     /// The field must have been indexed via <see cref="CreateVectorIndexAsync"/>.
     /// </summary>

@@ -888,12 +888,11 @@ public class BlqlCoverageTests : IDisposable
     }
 
     [Fact]
-    public void Filter_NearVector_AlwaysMatchesOnScan()
+    public void Filter_NearVector_WithoutVectorIndex_Throws()
     {
-        // NearVector.Matches always returns true (post-hoc filter)
+        // $nearVector runs on a vector index (#346), it no longer matches every document
         var f = BlqlFilter.NearVector("vec", new float[] { 1.0f }, 5);
-        var docs = _col.Query(f).ToList();
-        Assert.Equal(5, docs.Count); // Matches everything
+        Assert.Throws<InvalidOperationException>(() => _col.Query(f).ToList());
     }
 
     // ══════════════════════════════════════════════════════════════════════
@@ -1181,9 +1180,8 @@ public class BlqlCoverageTests : IDisposable
             { "embedding": { "$nearVector": { "$vector": [1.0, 2.0, 3.0], "$k": 5 } } }
         """);
         Assert.NotNull(f);
-        // NearVector always matches on scan
-        var docs = _col.Query(f).ToList();
-        Assert.Equal(5, docs.Count);
+        // No vector index on "embedding": the query throws instead of matching everything (#346)
+        Assert.Throws<InvalidOperationException>(() => _col.Query(f).ToList());
     }
 
     [Fact]
