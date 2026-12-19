@@ -12,12 +12,9 @@ namespace BLite.Tests.Gdpr;
 /// <remarks>
 /// All seeding goes through the typed <see cref="MinimalDbContext"/> (whose
 /// <see cref="DocumentCollection{TId,T}.InsertAsync"/> calls go through the
-/// source-generator-produced mapper).  We never mix raw <see cref="BLiteEngine"/> writes
-/// with a <see cref="DocumentDbContext"/> open on the same file, because
-/// <c>DocumentDbContext.DropOrphanCollections</c> deletes any collection not registered
-/// in the typed model — that would silently wipe an engine-seeded catalog.
-/// The engine side of every symmetry test is read-only (<see cref="BLiteEngine"/> does
-/// not drop on open), so it observes whatever the typed context persisted.
+/// source-generator-produced mapper), so both sides see exactly the collections the typed
+/// model declares. The engine side of every symmetry test is read-only, so it observes
+/// whatever the typed context persisted.
 /// </remarks>
 public class DocumentDbContextGdprTests : IDisposable
 {
@@ -75,15 +72,15 @@ public class DocumentDbContextGdprTests : IDisposable
 
         var query = NameQuery("Alice");
 
-        // Engine read-only on the same file (does NOT drop orphan collections).
+        // Engine read-only on the same file.
         SubjectDataReport engineReport;
         using (var engine = new BLiteEngine(_dbPath))
         {
             engineReport = await engine.ExportSubjectDataAsync(query);
         }
 
-        // Context read-only on the same model — orphan-drop is a no-op because
-        // every collection on disk is registered in MinimalDbContext.
+        // Context read-only on the same model: every collection on disk is registered in
+        // MinimalDbContext.
         SubjectDataReport ctxReport;
         using (var ctx = new MinimalDbContext(_dbPath))
         {
