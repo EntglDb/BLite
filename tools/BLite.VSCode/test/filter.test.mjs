@@ -13,12 +13,14 @@ test('translates conditions to BLQL', () => {
     assert.deepEqual(json("name = 'O\\'Hara'"), { name: "O'Hara" });
     assert.deepEqual(json('name = Ada'), { name: 'Ada' });
     assert.deepEqual(json('at > 2026-01-31'), { at: { $gt: '2026-01-31' } });
-    assert.deepEqual(json('name startsWith "A"'), { name: { $startsWith: 'A' } });
+    assert.deepEqual(json('name startsWith "A"'), { name: { $regex: '(?i)^A' } });
+    assert.deepEqual(json('name contains "1.5 (a)"'), { name: { $regex: '(?i)1\\.5 \\(a\\)' } });
+    assert.deepEqual(json('name endsWith "z"'), { name: { $regex: '(?i)z\\z' } });
     assert.deepEqual(json('name matches "^\\d+$"'), { name: { $regex: '^\\d+$' } });
     assert.deepEqual(json('role in (admin, "mod", 3)'), { role: { $in: ['admin', 'mod', 3] } });
     assert.deepEqual(json('role not in (admin)'), { role: { $nin: ['admin'] } });
     assert.deepEqual(json('email is null'), { email: null });
-    assert.deepEqual(json('email is not null'), { email: { $ne: null } });
+    assert.deepEqual(json('email is not null'), { email: { $exists: true } });
     assert.deepEqual(json('email exists'), { email: { $exists: true } });
     assert.deepEqual(json('`order` = 1'), { order: 1 });
 });

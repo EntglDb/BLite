@@ -27,10 +27,11 @@ header, footer {
   flex: none;
 }
 
-header { padding: 8px 12px; border-bottom: 1px solid var(--line); }
-.gap { flex: 0 1 12px; }
+/* In a narrow editor the filter keeps a line for itself. */
+header { flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+#run { margin-right: 12px; }
 
-.filter { position: relative; flex: 1 1 auto; min-width: 120px; }
+.filter { position: relative; flex: 1 1 320px; min-width: 0; }
 
 #filter {
   width: 100%;
@@ -165,4 +166,4 @@ td.editing .problem { position: absolute; top: 100%; left: 0; width: max-content
 #empty div { display: flex; gap: 8px; }
 
 footer { min-height: 26px; padding: 2px 12px; color: var(--vscode-descriptionForeground); border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-footer .gap { flex: 1; }
+.gap { flex: 1; }

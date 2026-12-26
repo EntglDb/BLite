@@ -66,6 +66,14 @@ const tests = {
         assert.equal(await database.request('count', { collection: 'orders' }), 41);
     },
 
+    async 'nests the fields of a new document as in the others'({ databases, commands }) {
+        await commands.newDocument(databases.get(file), 'people');
+        const document = JSON.parse(vscode.window.activeTextEditor.document.getText());
+        assert.deepEqual(document.address, { city: '', zip: '' });
+        assert.ok(!('address.city' in document));
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    },
+
     async 'duplicates a document without its id'({ databases, commands }) {
         const database = databases.get(file);
         const { rows } = await database.request('query', { collection: 'orders', filter: '{"number": 7}', skip: 0, take: 1 });
@@ -115,6 +123,12 @@ exports.run = async () => {
             report(`FAIL ${name}\n${error.stack}`);
         }
     }
-    if (process.env.BLITE_TEST_WAIT) await new Promise(resolve => setTimeout(resolve, Number(process.env.BLITE_TEST_WAIT)));
+    // To look at the window, or to drive it with --remote-debugging-port.
+    if (process.env.BLITE_TEST_WAIT) {
+        await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        extension.grids.open(extension.databases.get(file), 'people');
+        await new Promise(resolve => setTimeout(resolve, Number(process.env.BLITE_TEST_WAIT)));
+    }
     if (failed) throw new Error(`${failed} of ${Object.keys(tests).length} tests failed`);
 };

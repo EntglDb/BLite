@@ -25,7 +25,16 @@ const comparisons: Record<string, string> = {
     '=': '$eq', '==': '$eq', '!=': '$ne', '<>': '$ne', '>': '$gt', '>=': '$gte', '<': '$lt', '<=': '$lte',
 };
 
-const textOperators: Record<string, string> = { contains: '$contains', startswith: '$startsWith', endswith: '$endsWith', matches: '$regex' };
+/**
+ * The pattern each text operator looks for. BLQL's own $contains and the like tell upper from
+ * lower case, which is not what one expects when searching a table.
+ */
+const textOperators: Record<string, (text: string) => string> = {
+    contains: text => `(?i)${escapePattern(text)}`,
+    startswith: text => `(?i)^${escapePattern(text)}`,
+    endswith: text => `(?i)${escapePattern(text)}\\z`,
+    matches: pattern => pattern,
+};
 
 export const operators = ['=', '!=', '>', '>=', '<', '<=', 'contains', 'startsWith', 'endsWith', 'matches', 'in (', 'is null', 'is not null', 'exists'];
 
@@ -203,14 +212,15 @@ class Parser {
             const value = this.value();
             return { [field.text]: operator.text === '=' || operator.text === '==' ? value : { [comparisons[operator.text]]: value } };
         }
-        if (word in textOperators) return { [field.text]: { [textOperators[word]]: this.text() } };
+        if (word in textOperators) return { [field.text]: { $regex: textOperators[word](this.text()) } };
         if (word === 'exists') return { [field.text]: { $exists: true } };
         if (word === 'in') return { [field.text]: { $in: this.list() } };
         if (word === 'not' && this.takeWord('in')) return { [field.text]: { $nin: this.list() } };
         if (word === 'is') {
             const not = this.takeWord('not');
             if (!this.takeWord('null')) throw this.unexpected('“null”');
-            return { [field.text]: not ? { $ne: null } : null };
+            // $ne null would also find the documents without the field.
+            return { [field.text]: not ? { $exists: true } : null };
         }
         this.index--;
         throw this.unexpected('an operator such as = or contains');
@@ -273,4 +283,8 @@ function stringify(json: Json | RawJson | { [key: string]: unknown }): string {
     if (json !== null && typeof json === 'object')
         return `{ ${Object.entries(json).map(([key, value]) => `${JSON.stringify(key)}: ${stringify(value as Json)}`).join(', ')} }`;
     return JSON.stringify(json);
+}
+
+function escapePattern(text: string): string {
+    return text.replace(/[\\^$.|?*+()[\]{}]/g, '\\$&');
 }

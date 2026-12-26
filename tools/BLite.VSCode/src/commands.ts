@@ -310,7 +310,7 @@ function pickField(title: string, fields: FieldInfo[]): Promise<string | undefin
         const picker = vscode.window.createQuickPick();
         const known = fields.map(({ name, type, example }): vscode.QuickPickItem => ({ label: name, description: type, detail: example }));
         picker.title = title;
-        picker.placeholder = 'Field to index; for a nested one enter its path, such as address.city';
+        picker.placeholder = 'Field to index: choose one or type its name';
         picker.items = known;
         picker.onDidChangeValue(value => {
             const text = value.trim();
@@ -355,23 +355,32 @@ function withoutId(json: string): string {
 
 /** A document with the fields of the others, to fill in by pressing Tab. */
 function writeTemplate(snippet: vscode.SnippetString, fields: FieldInfo[]): void {
-    const names = fields.filter(({ name }) => name !== '_id');
-    if (!names.length) {
+    if (fields.some(({ name }) => name !== '_id')) {
+        writeFields(snippet, fields, '', '  ');
+        snippet.appendText('\n');
+    } else {
         snippet.appendText('{\n  "').appendPlaceholder('name').appendText('": ').appendPlaceholder('"value"').appendText('\n}\n');
-        return;
     }
+}
+
+/** Writes the fields directly inside `parent`, whose name ends with a dot unless it is the document. */
+function writeFields(snippet: vscode.SnippetString, fields: FieldInfo[], parent: string, indent: string): void {
+    const own = fields.filter(({ name }) => name !== '_id' && name.startsWith(parent) && !name.slice(parent.length).includes('.'));
     snippet.appendText('{');
-    names.forEach(({ name, type }, index) => {
-        snippet.appendText(`${index ? ',' : ''}\n  ${JSON.stringify(name)}: `);
+    own.forEach(({ name, type }, index) => {
+        snippet.appendText(`${index ? ',' : ''}\n${indent}${JSON.stringify(name.slice(parent.length))}: `);
         switch (type) {
             case 'string': snippet.appendText('"').appendTabstop().appendText('"'); break;
             case 'int': case 'long': case 'double': case 'decimal': snippet.appendPlaceholder('0'); break;
             case 'bool': snippet.appendChoice(['false', 'true']); break;
             case 'date': case 'dateOffset': snippet.appendText('"').appendPlaceholder(new Date().toISOString()).appendText('"'); break;
             case 'array': snippet.appendText('[').appendTabstop().appendText(']'); break;
-            case 'object': snippet.appendText('{').appendTabstop().appendText('}'); break;
+            case 'object':
+                if (fields.some(field => field.name.startsWith(`${name}.`))) writeFields(snippet, fields, `${name}.`, `${indent}  `);
+                else snippet.appendText('{').appendTabstop().appendText('}');
+                break;
             default: snippet.appendPlaceholder('null'); break;
         }
     });
-    snippet.appendText('\n}\n');
+    snippet.appendText(`\n${indent.slice(2)}}`);
 }

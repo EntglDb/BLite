@@ -84,7 +84,10 @@ class Grid {
         readonly panel: vscode.WebviewPanel, private readonly extensionUri: vscode.Uri, readonly database: Database, private state: GridState,
         private readonly documents: DocumentFiles, private readonly actions: GridActions, private readonly reloadAll: () => void) {
         panel.title = state.collection;
-        panel.iconPath = vscode.Uri.joinPath(extensionUri, 'media', 'icon.png');
+        panel.iconPath = {
+            light: vscode.Uri.joinPath(extensionUri, 'media', 'table-light.svg'),
+            dark: vscode.Uri.joinPath(extensionUri, 'media', 'table-dark.svg'),
+        };
         panel.webview.options = {
             enableScripts: true,
             localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'out', 'webview'), vscode.Uri.joinPath(extensionUri, 'media')],
@@ -229,7 +232,6 @@ class Grid {
     <ul id="suggestions" role="listbox" hidden></ul>
   </div>
   <button id="run" title="Run the filter (Enter)">Filter</button>
-  <span class="gap"></span>
   <button id="new" class="secondary" hidden>New document</button>
   <button id="export" class="secondary" title="Export the documents that match the filter">Export</button>
   <button id="refresh" class="secondary" title="Load the documents again">Refresh</button>

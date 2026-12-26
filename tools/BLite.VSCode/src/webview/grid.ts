@@ -738,7 +738,8 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
             load();
             break;
         case 'fields':
-            fields = data.fields;
+            // BLQL cannot filter by a field inside another one yet, so those are not suggested.
+            fields = data.fields.filter(({ name }) => !name.includes('.'));
             break;
         case 'result':
             if (data.request === request) showResult(data.result);

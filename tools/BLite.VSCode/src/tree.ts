@@ -137,7 +137,7 @@ export class DatabaseTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
                 const { error } = node.database;
                 const busy = error?.code === 'busy';
                 const item = new vscode.TreeItem(busy ? 'In use by another process' : error?.code === 'passphrase_required' ? 'Encrypted: click to unlock' : error?.message ?? 'Not connected', None);
-                item.description = busy ? 'waiting for it to close…' : undefined;
+                item.description = busy ? 'waiting…' : undefined;
                 item.iconPath = new vscode.ThemeIcon(busy ? 'sync' : error?.code === 'passphrase_required' ? 'lock' : 'warning');
                 item.tooltip = busy
                     ? 'An application has opened the database for itself only. It appears here as soon as the application closes it.\n\nTo use both at the same time, open the database in the application with AllowMultiProcessAccess = true.'
