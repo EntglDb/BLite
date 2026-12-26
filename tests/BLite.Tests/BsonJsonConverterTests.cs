@@ -418,4 +418,21 @@ public class BsonJsonConverterTests
         var streams = doc.GetValue("streams");
         Assert.True(streams.IsArray);
     }
+
+    // -- Output: DateTimeOffset -------------------------------------------------
+
+    [Fact]
+    public void ToJson_DateTimeOffset_WritesTheInstantAndItsOffset()
+    {
+        // It used to fall through to the unknown-type fallback and come out as null.
+        var date = new DateTimeOffset(2026, 2, 23, 10, 0, 0, TimeSpan.FromHours(1));
+        var doc = BsonDocument.Create(_keyMap, _reverseKeyMap,
+            builder => builder.Add("value", BsonValue.FromDateTimeOffset(date)));
+
+        using var json = JsonDocument.Parse(BsonJsonConverter.ToJson(doc));
+        var written = json.RootElement.GetProperty("value").GetDateTimeOffset();
+
+        Assert.Equal(date, written);
+        Assert.Equal(date.Offset, written.Offset);
+    }
 }
