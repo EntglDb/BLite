@@ -55,7 +55,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
     /// <summary>Connects to an existing database, opening it once to check that it can be read.</summary>
     public static async Task<DatabaseConnection> OpenAsync(string path, string? passphrase, bool readOnly, CancellationToken ct)
     {
-        var snapshot = readOnly ? DatabaseSnapshot.Create(path) : null;
+        var snapshot = readOnly ? await WaitWhileBusyAsync(() => DatabaseSnapshot.Create(path), ct) : null;
         var connection = new DatabaseConnection(path, passphrase, snapshot);
         try
         {
@@ -95,7 +95,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _engine ??= await OpenEngineAsync(ct);
+            _engine ??= await WaitWhileBusyAsync(OpenEngineOrReportBusy, ct);
             return await operation(_engine, ct);
         }
         catch
@@ -148,23 +148,48 @@ public sealed class DatabaseConnection : IAsyncDisposable
         _engine = null;
     }
 
-    private async Task<BLiteEngine> OpenEngineAsync(CancellationToken ct)
+    /// <summary>Closes the files after the running operation, if any. The next one opens them again.</summary>
+    public async Task ReleaseAsync()
+    {
+        if (_snapshot != null) return;
+        await _gate.WaitAsync();
+        try
+        {
+            CloseEngine();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static async Task<T> WaitWhileBusyAsync<T>(Func<T> open, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + BusyTimeout;
         while (true)
         {
             try
             {
-                return OpenEngine();
+                return open();
             }
-            // Only the base type: a missing file or directory has a type of its own.
-            catch (IOException ex) when (ex.GetType() == typeof(IOException))
+            catch (HostException ex) when (ex.Code == HostException.Busy && DateTime.UtcNow < deadline)
             {
-                if (DateTime.UtcNow >= deadline)
-                    throw new HostException(HostException.Busy,
-                        $"'{System.IO.Path.GetFileName(Path)}' is in use by another process, which opened it for itself only.", ex);
                 await Task.Delay(s_busyRetryDelay, ct);
             }
+        }
+    }
+
+    private BLiteEngine OpenEngineOrReportBusy()
+    {
+        try
+        {
+            return OpenEngine();
+        }
+        // Only the base type: a missing file or directory has a type of its own.
+        catch (IOException ex) when (ex.GetType() == typeof(IOException))
+        {
+            throw new HostException(HostException.Busy,
+                $"'{System.IO.Path.GetFileName(Path)}' is in use by another process, which opened it for itself only.", ex);
         }
     }
 

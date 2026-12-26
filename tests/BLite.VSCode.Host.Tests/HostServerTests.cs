@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using BLite.Bson;
 using BLite.Core;
@@ -142,6 +143,17 @@ public sealed class HostServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Open_CanSwitchBetweenReadOnlyAndWritableRightAfterAnOperation()
+    {
+        await SeedAsync();
+        await OpenAsync();
+        await QueryAsync();
+        Assert.True((bool)(await _client.SendAsync("open", new { path = _path, readOnly = true }))["isReadOnly"]!);
+        await QueryAsync();
+        Assert.False((bool)(await _client.SendAsync("open", new { path = _path }))["isReadOnly"]!);
+    }
+
+    [Fact]
     public async Task Open_Encrypted_AsksForThePassphrase()
     {
         using (var engine = new BLiteEngine(_path, new CryptoOptions("secret")))
@@ -201,11 +213,41 @@ public sealed class HostServerTests : IAsyncLifetime
     [InlineData("{")]
     [InlineData("[]")]
     [InlineData("""{"$where": 1}""")]
+    [InlineData("""{"address.city": "Rome"}""")]
     public async Task Query_ReportsAnInvalidFilter(string filter)
     {
         await SeedAsync();
         await OpenAsync();
         Assert.Equal("invalid", await _client.FailAsync("query", new { path = _path, collection = "people", filter, take = 10 }));
+    }
+
+    [Theory]
+    [InlineData("""{"at": {"$gt": "2026-01-02"}}""", 2)]
+    [InlineData("""{"at": {"$gte": "2026-01-02T00:00:00Z", "$lt": "2026-01-03"}}""", 1)]
+    [InlineData("""{"at": "2026-01-02"}""", 1)]
+    [InlineData("""{"at": {"$ne": "2026-01-02"}}""", 3)]
+    [InlineData("""{"at": {"$in": ["2026-01-01", "2026-01-04"]}}""", 2)]
+    [InlineData("""{"at": {"$nin": ["2026-01-01", "2026-01-04"]}}""", 2)]
+    [InlineData("""{"at": {"$not": {"$gt": "2026-01-02"}}}""", 2)]
+    [InlineData("""{"$or": [{"at": "2026-01-01"}, {"ref": "00000000000000000000000a"}]}""", 2)]
+    [InlineData("""{"price": 1.5}""", 1)]
+    [InlineData("""{"price": {"$decimal": "1.5"}}""", 1)]
+    [InlineData("""{"_id": "000000000000000000000002"}""", 1)]
+    [InlineData("""{"name": "2026-01-02"}""", 1)]
+    [InlineData("""{"name": {"$startsWith": "2026"}, "price": {"$gt": 1}}""", 3)]
+    public async Task Query_ComparesWithTheTypeOfTheField(string filter, int expected)
+    {
+        using (var engine = new BLiteEngine(_path))
+        {
+            var c = engine.GetOrCreateCollection("events");
+            for (var i = 1; i <= 4; i++)
+                await c.InsertAsync(c.CreateDocument(["_id", "at", "price", "name", "ref"], b => b
+                    .AddId(new ObjectId(Convert.FromHexString(i.ToString("x24"))))
+                    .Add("at", new DateTime(2026, 1, i, 0, 0, 0, DateTimeKind.Utc)).Add("price", i - 0.5m).Add("name", $"2026-01-0{i}")
+                    .Add("ref", new ObjectId(Convert.FromHexString((i == 3 ? 10 : 11).ToString("x24"))))));
+        }
+        await OpenAsync();
+        Assert.Equal(expected, (await QueryAsync("events", filter))["rows"]!.AsArray().Count);
     }
 
     [Fact]
@@ -445,6 +487,32 @@ public sealed class HostServerTests : IAsyncLifetime
         var info = await _client.SendAsync("info", new { path = _path });
         Assert.Empty(info["collections"]![0]!["indexes"]!.AsArray());
         Assert.Equal(4, (await QueryAsync())["rows"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task Fields_TellHowLongVectorsAre()
+    {
+        await _client.SendAsync("create", new { path = _path });
+        await _client.SendAsync("createCollection", new { path = _path, collection = "notes" });
+        var embedding = string.Join(", ", Enumerable.Range(0, 384).Select(i => (i / 1000.0).ToString(CultureInfo.InvariantCulture)));
+        await _client.SendAsync("insert", new { path = _path, collection = "notes", json = $$"""{"tags": ["a"], "embedding": [{{embedding}}]}""" });
+
+        var fields = (await _client.SendAsync("fields", new { path = _path, collection = "notes" })).AsArray();
+
+        Assert.Equal(384, (int)fields.Single(f => (string)f!["name"]! == "embedding")!["vectorLength"]!);
+        Assert.Null(fields.Single(f => (string)f!["name"]! == "tags")!["vectorLength"]);
+    }
+
+    [Fact]
+    public async Task Index_OnNestedField_IgnoresTheCaseOfThePath()
+    {
+        await _client.SendAsync("create", new { path = _path });
+        await _client.SendAsync("createCollection", new { path = _path, collection = "notes" });
+        await _client.SendAsync("insert", new { path = _path, collection = "notes", json = """{"Address": {"City": "Rome"}}""" });
+        await _client.SendAsync("createIndex", new { path = _path, collection = "notes", field = "Address.City", type = "BTree", unique = true });
+
+        await _client.FailAsync("insert", new { path = _path, collection = "notes", json = """{"Address": {"City": "Rome"}}""" });
+        await _client.SendAsync("insert", new { path = _path, collection = "notes", json = """{"Address": {"City": "Milan"}}""" });
     }
 
     // ── Import, export, maintenance ──────────────────────────────────────────

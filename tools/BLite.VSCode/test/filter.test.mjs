@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { addCondition, complete, FilterError, formatCondition, toBlql } from '../out/webview/filter.js';
+
+const json = filter => JSON.parse(toBlql(filter));
+
+test('translates conditions to BLQL', () => {
+    assert.equal(toBlql('  '), '');
+    assert.deepEqual(json('age = 30'), { age: 30 });
+    assert.deepEqual(json('age>=30'), { age: { $gte: 30 } });
+    assert.deepEqual(json('age <> -1.5'), { age: { $ne: -1.5 } });
+    assert.deepEqual(json('active = TRUE'), { active: true });
+    assert.deepEqual(json("name = 'O\\'Hara'"), { name: "O'Hara" });
+    assert.deepEqual(json('name = Ada'), { name: 'Ada' });
+    assert.deepEqual(json('at > 2026-01-31'), { at: { $gt: '2026-01-31' } });
+    assert.deepEqual(json('name startsWith "A"'), { name: { $startsWith: 'A' } });
+    assert.deepEqual(json('name matches "^\\d+$"'), { name: { $regex: '^\\d+$' } });
+    assert.deepEqual(json('role in (admin, "mod", 3)'), { role: { $in: ['admin', 'mod', 3] } });
+    assert.deepEqual(json('role not in (admin)'), { role: { $nin: ['admin'] } });
+    assert.deepEqual(json('email is null'), { email: null });
+    assert.deepEqual(json('email is not null'), { email: { $ne: null } });
+    assert.deepEqual(json('email exists'), { email: { $exists: true } });
+    assert.deepEqual(json('`order` = 1'), { order: 1 });
+});
+
+test('combines conditions with the usual precedence', () => {
+    assert.deepEqual(json('a = 1 or b = 2 and not c = 3'), { $or: [{ a: 1 }, { $and: [{ b: 2 }, { $not: { c: 3 } }] }] });
+    assert.deepEqual(json('(a = 1 or b = 2) and c = 3'), { $and: [{ $or: [{ a: 1 }, { b: 2 }] }, { c: 3 }] });
+});
+
+test('keeps numbers JavaScript would round, and BLQL as typed', () => {
+    assert.equal(toBlql('n = 9007199254740993'), '{ "n": 9007199254740993 }');
+    assert.equal(toBlql(' { "a": 1 } '), '{ "a": 1 }');
+});
+
+test('says what is wrong and where', () => {
+    for (const [filter, position] of [['age', 3], ['age >', 5], ['= 3', 0], ['a = 1 b = 2', 6], ['(a = 1', 6], ['name = "x', 7], ['a in 3', 5], ['a is 3', 5], ['a ! 3', 2]])
+        assert.throws(() => toBlql(filter), error => error instanceof FilterError && error.position === position, filter);
+});
+
+test('builds filters from values', () => {
+    assert.equal(formatCondition('name', '"a \\"b\\""', true), 'name = "a \\"b\\""');
+    assert.deepEqual(json(formatCondition('name', '"a \\"b\\" \\n"', true)), { name: 'a "b" \n' });
+    assert.deepEqual(json(formatCondition('in', '1', false)), { in: { $ne: 1 } });
+    assert.deepEqual(json(formatCondition('first name', 'null', true)), { 'first name': null });
+    assert.deepEqual(json(addCondition('a = 1 or b = 2', 'c = 3')), { $and: [{ $or: [{ a: 1 }, { b: 2 }] }, { c: 3 }] });
+    assert.deepEqual(json(addCondition('{ "a": 1 }', 'c = 3')), { $and: [{ a: 1 }, { c: 3 }] });
+});
+
+test('completes fields, operators and joining words', () => {
+    const fields = [{ name: 'age', type: 'int' }, { name: 'active', type: 'bool' }, { name: 'name', type: 'string' }, { name: 'address.city', type: 'string' }];
+    const at = text => complete(text, text.length, fields)?.suggestions ?? [];
+    assert.deepEqual(at(''), ['age', 'active', 'name']);
+    assert.deepEqual(at('a'), ['age', 'active']);
+    assert.ok(at('age ').includes('>=') && !at('age ').includes('contains'));
+    assert.deepEqual(at('name con'), ['contains']);
+    assert.deepEqual(at('active = '), ['true', 'false']);
+    assert.deepEqual(at('age > 3 '), ['and', 'or']);
+    assert.deepEqual(at('age > 3 and n'), ['name']);
+    assert.deepEqual(at('name is '), ['null', 'not null']);
+    assert.deepEqual(at('name = "a'), []);
+    assert.deepEqual(at('name in (a'), []);
+    assert.deepEqual(at('{ "a'), []);
+    assert.deepEqual(complete('ag > 3', 2, fields), { start: 0, end: 2, suggestions: ['age'] });
+});

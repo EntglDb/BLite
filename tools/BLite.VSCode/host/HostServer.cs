@@ -226,6 +226,8 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
     /// </summary>
     private async Task<object> ConnectAsync(Params p, CancellationToken ct)
     {
+        // The engine may still be open from the last operation, and would lock us out.
+        if (_connections.TryGetValue(p.Path, out var current)) await current.ReleaseAsync();
         var connection = await DatabaseConnection.OpenAsync(p.Path, p.Passphrase, p.ReadOnly, ct);
         try
         {

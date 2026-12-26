@@ -1,0 +1,10 @@
+**
+!out/**/*.js
+!server/**
+server/**/*.pdb
+server/**/*.xml
+!media/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE.txt

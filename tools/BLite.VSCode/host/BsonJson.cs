@@ -159,6 +159,29 @@ public static class BsonJson
     public static BsonValue ToValue(JsonElement json, BsonValue? reference, string path, DocumentFactory create)
         => new Reader(Strict: true, create).ReadValue(json, reference, path);
 
+    /// <summary>Reads a value with an explicit type, such as <c>{"$date": "2026-01-31"}</c>.</summary>
+    public static bool TryReadWrapped(JsonElement json, string path, out BsonValue value)
+    {
+        value = default;
+        if (!TryUnwrap(json, out var type, out var inner)) return false;
+        value = Reader.Convert(inner, type, path);
+        return true;
+    }
+
+    public static bool TryConvert(JsonElement json, BsonType type, out BsonValue value)
+    {
+        try
+        {
+            value = Reader.Convert(json, type, "");
+            return true;
+        }
+        catch (HostException)
+        {
+            value = default;
+            return false;
+        }
+    }
+
     /// <summary>Reads the <c>_id</c> of a new document as an id of the collection's type.</summary>
     public static BsonId ToId(JsonElement json, BsonIdType type)
     {
@@ -313,7 +336,7 @@ public static class BsonJson
             _ => false,
         };
 
-        private static BsonValue Convert(JsonElement json, BsonType type, string path)
+        public static BsonValue Convert(JsonElement json, BsonType type, string path)
         {
             var text = json.ValueKind switch
             {

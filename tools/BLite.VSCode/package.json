@@ -1,0 +1,621 @@
+{
+  "name": "blite",
+  "displayName": "BLite",
+  "description": "Browse, query and edit BLite databases: a fast document grid, simple filters, JSON editing that keeps your types, indexes, import and export.",
+  "version": "0.1.0",
+  "publisher": "EntglDb",
+  "license": "MIT",
+  "private": true,
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0f0f0f",
+    "theme": "dark"
+  },
+  "homepage": "https://www.blitedb.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EntglDb/BLite.git",
+    "directory": "tools/BLite.VSCode"
+  },
+  "bugs": {
+    "url": "https://github.com/EntglDb/BLite/issues"
+  },
+  "keywords": [
+    "blite",
+    "database",
+    "bson",
+    "document database",
+    "nosql"
+  ],
+  "categories": [
+    "Data Science",
+    "Visualization",
+    "Other"
+  ],
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onFileSystem:blite",
+    "onWebviewPanel:blite.grid"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The path of the .NET runtime set by the workspace is ignored.",
+      "restrictedConfigurations": [
+        "blite.dotnetPath"
+      ]
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "blite",
+          "title": "BLite",
+          "icon": "media/blite.svg"
+        }
+      ]
+    },
+    "views": {
+      "blite": [
+        {
+          "id": "blite.databases",
+          "name": "Databases",
+          "icon": "media/blite.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "blite.databases",
+        "contents": "Open a BLite database to browse, query and edit it.\n[Open Database](command:blite.openDatabase)\n[New Database](command:blite.createDatabase)\nYour application can keep running: the database is only opened while it is being read or written.\n\nTo leave the files untouched, [open it read-only](command:blite.openReadOnly)."
+      }
+    ],
+    "commands": [
+      {
+        "command": "blite.openDatabase",
+        "title": "Open Database...",
+        "category": "BLite",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "blite.openReadOnly",
+        "title": "Open Database Read-Only...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.createDatabase",
+        "title": "New Database...",
+        "category": "BLite",
+        "icon": "$(add)"
+      },
+      {
+        "command": "blite.refresh",
+        "title": "Refresh",
+        "category": "BLite",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "blite.openResource",
+        "title": "Open with BLite",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.openResourceReadOnly",
+        "title": "Open with BLite (Read-Only)",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.closeDatabase",
+        "title": "Remove from List",
+        "category": "BLite",
+        "icon": "$(close)"
+      },
+      {
+        "command": "blite.backup",
+        "title": "Back Up...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.vacuum",
+        "title": "Compact Database",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.copyPath",
+        "title": "Copy Path",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.reveal",
+        "title": "Reveal in File Explorer",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.makeWritable",
+        "title": "Allow Changes",
+        "category": "BLite",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "blite.makeReadOnly",
+        "title": "Switch to Read-Only",
+        "category": "BLite",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "blite.createCollection",
+        "title": "New Collection...",
+        "category": "BLite",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "blite.openCollection",
+        "title": "Open Collection",
+        "category": "BLite",
+        "icon": "$(table)"
+      },
+      {
+        "command": "blite.newDocument",
+        "title": "New Document",
+        "category": "BLite",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "blite.import",
+        "title": "Import JSON...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.export",
+        "title": "Export...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.truncateCollection",
+        "title": "Delete All Documents...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.dropCollection",
+        "title": "Delete Collection...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.createIndex",
+        "title": "New Index...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.dropIndex",
+        "title": "Delete Index...",
+        "category": "BLite",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "blite.openKey",
+        "title": "Show Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.deleteKey",
+        "title": "Delete Key...",
+        "category": "BLite",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "blite.showLog",
+        "title": "Show Log",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.openDocument",
+        "title": "Open Document",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.editCell",
+        "title": "Edit Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.setNull",
+        "title": "Set to Null",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.filterEqual",
+        "title": "Filter by This Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.filterNotEqual",
+        "title": "Exclude This Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.copyValue",
+        "title": "Copy Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.copyDocuments",
+        "title": "Copy as JSON",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.duplicate",
+        "title": "Duplicate Document",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.delete",
+        "title": "Delete Documents...",
+        "category": "BLite"
+      }
+    ],
+    "configuration": {
+      "title": "BLite",
+      "properties": {
+        "blite.pageSize": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 10,
+          "maximum": 1000,
+          "markdownDescription": "How many documents a page of the grid shows."
+        },
+        "blite.dotnetPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path of the `dotnet` executable (.NET 10 or later). Leave it empty to find it automatically."
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "blite.openResource",
+          "when": "false"
+        },
+        {
+          "command": "blite.openResourceReadOnly",
+          "when": "false"
+        },
+        {
+          "command": "blite.closeDatabase",
+          "when": "false"
+        },
+        {
+          "command": "blite.backup",
+          "when": "false"
+        },
+        {
+          "command": "blite.vacuum",
+          "when": "false"
+        },
+        {
+          "command": "blite.copyPath",
+          "when": "false"
+        },
+        {
+          "command": "blite.reveal",
+          "when": "false"
+        },
+        {
+          "command": "blite.makeWritable",
+          "when": "false"
+        },
+        {
+          "command": "blite.makeReadOnly",
+          "when": "false"
+        },
+        {
+          "command": "blite.createCollection",
+          "when": "false"
+        },
+        {
+          "command": "blite.openCollection",
+          "when": "false"
+        },
+        {
+          "command": "blite.newDocument",
+          "when": "false"
+        },
+        {
+          "command": "blite.import",
+          "when": "false"
+        },
+        {
+          "command": "blite.export",
+          "when": "false"
+        },
+        {
+          "command": "blite.truncateCollection",
+          "when": "false"
+        },
+        {
+          "command": "blite.dropCollection",
+          "when": "false"
+        },
+        {
+          "command": "blite.createIndex",
+          "when": "false"
+        },
+        {
+          "command": "blite.dropIndex",
+          "when": "false"
+        },
+        {
+          "command": "blite.openKey",
+          "when": "false"
+        },
+        {
+          "command": "blite.deleteKey",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.openDocument",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.editCell",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.setNull",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.filterEqual",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.filterNotEqual",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.copyValue",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.copyDocuments",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.duplicate",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.delete",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "blite.openDatabase",
+          "when": "view == blite.databases",
+          "group": "navigation@1"
+        },
+        {
+          "command": "blite.createDatabase",
+          "when": "view == blite.databases",
+          "group": "navigation@2"
+        },
+        {
+          "command": "blite.refresh",
+          "when": "view == blite.databases",
+          "group": "navigation@3"
+        },
+        {
+          "command": "blite.openReadOnly",
+          "when": "view == blite.databases",
+          "group": "1_open"
+        },
+        {
+          "command": "blite.showLog",
+          "when": "view == blite.databases",
+          "group": "9_log"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "blite.createCollection",
+          "when": "view == blite.databases && viewItem == database.writable",
+          "group": "inline@1"
+        },
+        {
+          "command": "blite.refresh",
+          "when": "view == blite.databases && viewItem =~ /^database\\b/",
+          "group": "inline@2"
+        },
+        {
+          "command": "blite.createCollection",
+          "when": "view == blite.databases && viewItem == database.writable",
+          "group": "1_new@1"
+        },
+        {
+          "command": "blite.import",
+          "when": "view == blite.databases && viewItem == database.writable",
+          "group": "1_new@2"
+        },
+        {
+          "command": "blite.backup",
+          "when": "view == blite.databases && viewItem =~ /^database\\b/",
+          "group": "3_maintain@1"
+        },
+        {
+          "command": "blite.vacuum",
+          "when": "view == blite.databases && viewItem == database.writable",
+          "group": "3_maintain@2"
+        },
+        {
+          "command": "blite.makeReadOnly",
+          "when": "view == blite.databases && viewItem == database.writable",
+          "group": "4_mode"
+        },
+        {
+          "command": "blite.makeWritable",
+          "when": "view == blite.databases && viewItem == database.readOnly",
+          "group": "4_mode"
+        },
+        {
+          "command": "blite.copyPath",
+          "when": "view == blite.databases && viewItem =~ /^database\\b/",
+          "group": "5_path@1"
+        },
+        {
+          "command": "blite.reveal",
+          "when": "view == blite.databases && viewItem =~ /^database\\b/",
+          "group": "5_path@2"
+        },
+        {
+          "command": "blite.closeDatabase",
+          "when": "view == blite.databases && viewItem =~ /^database\\b/",
+          "group": "9_close"
+        },
+        {
+          "command": "blite.newDocument",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "inline@1"
+        },
+        {
+          "command": "blite.openCollection",
+          "when": "view == blite.databases && viewItem =~ /^collection\\b/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "blite.newDocument",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "1_open@2"
+        },
+        {
+          "command": "blite.createIndex",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "2_index"
+        },
+        {
+          "command": "blite.import",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "3_data@1"
+        },
+        {
+          "command": "blite.export",
+          "when": "view == blite.databases && viewItem =~ /^collection\\b/",
+          "group": "3_data@2"
+        },
+        {
+          "command": "blite.truncateCollection",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "blite.dropCollection",
+          "when": "view == blite.databases && viewItem == collection.writable",
+          "group": "9_delete@2"
+        },
+        {
+          "command": "blite.dropIndex",
+          "when": "view == blite.databases && viewItem == index.writable",
+          "group": "inline"
+        },
+        {
+          "command": "blite.dropIndex",
+          "when": "view == blite.databases && viewItem == index.writable",
+          "group": "9_delete"
+        },
+        {
+          "command": "blite.deleteKey",
+          "when": "view == blite.databases && viewItem == key.writable",
+          "group": "inline"
+        },
+        {
+          "command": "blite.deleteKey",
+          "when": "view == blite.databases && viewItem == key.writable",
+          "group": "9_delete"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "blite.openResource",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(db|blite)$/",
+          "group": "navigation@90"
+        },
+        {
+          "command": "blite.openResourceReadOnly",
+          "when": "resourceScheme == file && resourceExtname =~ /^\\.(db|blite)$/",
+          "group": "navigation@91"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "blite.grid.openDocument",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell'",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "blite.grid.editCell",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable && editable",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "blite.grid.setNull",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable && nullable",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "blite.grid.filterEqual",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && filterable",
+          "group": "2_filter@1"
+        },
+        {
+          "command": "blite.grid.filterNotEqual",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && filterable",
+          "group": "2_filter@2"
+        },
+        {
+          "command": "blite.grid.copyValue",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell'",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "blite.grid.copyDocuments",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell'",
+          "group": "3_copy@2"
+        },
+        {
+          "command": "blite.grid.duplicate",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable",
+          "group": "4_new"
+        },
+        {
+          "command": "blite.grid.delete",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable",
+          "group": "9_delete"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p . && tsc -p src/webview",
+    "watch": "tsc -p . --watch",
+    "host": "dotnet publish host -c Release -o server --nologo -v q",
+    "build": "npm run compile && npm run host",
+    "test": "npm run compile && node --test \"test/*.test.mjs\"",
+    "test:vscode": "npm run build && node test/vscode/run.mjs",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^7.1.2"
+  }
+}

@@ -118,14 +118,27 @@ public static class Operations
     /// <summary>The fields of the first documents, to complete names and to start a new document.</summary>
     public static async Task<IReadOnlyList<FieldInfo>> GetFieldsAsync(BLiteEngine engine, string collectionName, CancellationToken ct)
     {
-        var fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+        var fields = await SampleFieldsAsync(Open(engine, collectionName), ct);
+        return fields.Select(f => new FieldInfo(
+            f.Key, BsonJson.TypeName(f.Value.Value.Type), Shorten(BsonJson.ToJson(f.Value.Value), out _), VectorLength(f.Value.Value))).ToList();
+    }
+
+    private static int? VectorLength(BsonValue value)
+        => value.IsArray && value.AsArray is { Count: > 0 } items && items.All(item => item.Type is BsonType.Double or BsonType.Int32 or BsonType.Int64 or BsonType.Decimal128) ? items.Count : null;
+
+    /// <summary>A class, so that a missing entry is <c>null</c> rather than a default value.</summary>
+    private sealed record SampledField(BsonValue Value);
+
+    private static async Task<Dictionary<string, SampledField>> SampleFieldsAsync(DynamicCollection collection, CancellationToken ct)
+    {
+        var fields = new Dictionary<string, SampledField>(StringComparer.Ordinal);
         var sampled = 0;
-        await foreach (var document in Open(engine, collectionName).FindAllAsync(ct))
+        await foreach (var document in collection.FindAllAsync(ct))
         {
             Collect(document, "");
             if (++sampled == FieldSampleSize) break;
         }
-        return [.. fields.Values];
+        return fields;
 
         void Collect(BsonDocument document, string prefix)
         {
@@ -133,8 +146,7 @@ public static class Operations
             {
                 var path = prefix + name;
                 // A null says nothing about the type, so let a later document replace it.
-                if (!fields.TryGetValue(path, out var known) || known.Type == "null")
-                    fields[path] = new FieldInfo(path, BsonJson.TypeName(value.Type), Shorten(BsonJson.ToJson(value), out _));
+                if (!fields.TryGetValue(path, out var known) || known.Value.IsNull) fields[path] = new SampledField(value);
                 if (value.IsDocument) Collect(value.AsDocument, path + ".");
             }
         }
@@ -147,7 +159,7 @@ public static class Operations
     {
         if (skip < 0 || take is < 1 or > MaxPageSize)
             throw new HostException(HostException.BadRequest, "Invalid page.");
-        var query = BuildQuery(Open(engine, collectionName), filter, sort);
+        var query = await BuildQueryAsync(Open(engine, collectionName), filter, sort, ct);
 
         var timer = Stopwatch.StartNew();
         var columns = new List<string> { "_id" };
@@ -174,14 +186,22 @@ public static class Operations
     }
 
     public static async Task<int> CountAsync(BLiteEngine engine, string collectionName, string? filter, CancellationToken ct)
-        => await BuildQuery(Open(engine, collectionName), filter, null).CountAsync(ct);
+        => await (await BuildQueryAsync(Open(engine, collectionName), filter, null, ct)).CountAsync(ct);
 
-    private static BlqlQuery BuildQuery(DynamicCollection collection, string? filter, string? sort)
+    private static async Task<BlqlQuery> BuildQueryAsync(DynamicCollection collection, string? filter, string? sort, CancellationToken ct)
     {
         try
         {
-            var query = collection.Query(string.IsNullOrWhiteSpace(filter) ? BlqlFilter.Empty : BlqlFilterParser.Parse(filter));
-            return string.IsNullOrWhiteSpace(sort) ? query : query.Sort(sort);
+            var query = collection.Query(BlqlFilter.Empty);
+            if (!string.IsNullOrWhiteSpace(filter))
+            {
+                var types = await SampleFieldsAsync(collection, ct);
+                query = collection.Query(new FilterReader(name => types.TryGetValue(name, out var field) ? field.Value.Type : null).Read(filter));
+            }
+            if (string.IsNullOrWhiteSpace(sort)) return query;
+            if (BlqlSortParser.Parse(sort) is { } keys)
+                foreach (var key in keys.Keys) FilterReader.EnsureTopLevel(key.Field);
+            return query.Sort(sort);
         }
         catch (JsonException ex)
         {
@@ -451,7 +471,7 @@ public static class Operations
     public static async Task<long> ExportAsync(
         BLiteEngine engine, string collectionName, string? filter, string? sort, string file, string format, Action<long> report, CancellationToken ct)
     {
-        var query = BuildQuery(Open(engine, collectionName), filter, sort);
+        var query = await BuildQueryAsync(Open(engine, collectionName), filter, sort, ct);
         // Written next to the target and moved over it at the end, so that an error or a
         // cancellation does not leave half a file or destroy an earlier export.
         var temporary = $"{file}.{Guid.NewGuid():N}.tmp";
