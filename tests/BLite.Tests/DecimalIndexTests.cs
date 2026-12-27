@@ -182,7 +182,7 @@ public class DecimalIndexTests : IDisposable
         {
             var index = PriceIndex(db);
 
-            Assert.Equal(IndexMetadata.CurrentKeyFormat, index.KeyFormat);
+            Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), index.KeyFormat);
             Assert.DoesNotContain(AllKeys(index), k => k.Data[0] == 0x02);
             Assert.Equal(Values.Length, AllKeys(index).Count);
 
@@ -195,7 +195,7 @@ public class DecimalIndexTests : IDisposable
         {
             // Second open: nothing left to migrate, the rebuilt tree is kept.
             var index = PriceIndex(db);
-            Assert.Equal(IndexMetadata.CurrentKeyFormat, index.KeyFormat);
+            Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), index.KeyFormat);
             Assert.Equal(Values.Length, AllKeys(index).Count);
         }
     }
@@ -206,12 +206,12 @@ public class DecimalIndexTests : IDisposable
         using (var db = new TestDbContext(_dbPath))
         {
             await SeedAsync(db);
-            Assert.Equal(IndexMetadata.CurrentKeyFormat, PriceIndex(db).KeyFormat);
+            Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), PriceIndex(db).KeyFormat);
         }
 
         using (var db = new TestDbContext(_dbPath))
         {
-            Assert.Equal(IndexMetadata.CurrentKeyFormat, PriceIndex(db).KeyFormat);
+            Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), PriceIndex(db).KeyFormat);
             Assert.Equal(Values.Length, AllKeys(PriceIndex(db)).Count);
         }
 
@@ -219,7 +219,7 @@ public class DecimalIndexTests : IDisposable
         using var storage = new StorageEngine(_dbPath, PageFileConfig.Default);
         var products = storage.GetAllCollectionsMetadata().Single(m => m.Name == "products_collection");
         var priceIndex = products.Indexes.Single(i => i.PropertyPaths.Single() == nameof(Product.Price));
-        Assert.Equal(IndexMetadata.CurrentKeyFormat, priceIndex.KeyFormat);
+        Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), priceIndex.KeyFormat);
     }
 
     /// <summary>
@@ -280,7 +280,7 @@ public class DecimalIndexTests : IDisposable
         using (var db = new TestDbContext(_dbPath))
         {
             var index = PriceIndex(db);
-            Assert.Equal(IndexMetadata.CurrentKeyFormat, index.KeyFormat);
+            Assert.Equal(TypedIndexKey.FormatOf(TypedKeyKind.Decimal), index.KeyFormat);
             Assert.Equal(count, AllKeys(index).Count);
             Assert.Equal(count, (await db.Products.AsQueryable().Where(p => p.Price >= 0m).ToListAsync()).Count);
             Assert.Equal(1500, Assert.Single(await db.Products.AsQueryable().Where(p => p.Price == 1500.01m).ToListAsync()).Id);

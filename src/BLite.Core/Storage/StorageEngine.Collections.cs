@@ -123,6 +123,14 @@ public class IndexMetadata
     /// </summary>
     internal const byte DynamicKeyFormat = 2;
 
+    /// <summary>
+    /// First key format of a typed B-tree index whose entries were checked, or written, by a release
+    /// that knows about #362. The value above it is the <c>TypedKeyKind</c> of the keys, which tells
+    /// a <see cref="DynamicCollection"/> how to write them. The keys themselves are those of
+    /// <see cref="CurrentKeyFormat"/>. Earlier releases keep the value as it is and treat it the same.
+    /// </summary>
+    internal const byte CheckedTypedKeyFormat = 16;
+
     public string Name { get; set; } = string.Empty;
 
     /// <summary>

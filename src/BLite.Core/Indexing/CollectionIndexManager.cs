@@ -811,6 +811,14 @@ public sealed class CollectionIndexManager<TId, T> : IDisposable where T : class
             if (_indexes.ContainsKey(idxMeta.Name)) continue;
             if (dropping != null && string.Equals(idxMeta.Name, dropping, StringComparison.OrdinalIgnoreCase)) continue;
 
+            // An index the schema-less API of another process created has no document ids in its
+            // keys (#362). It is rebuilt when a typed collection opens, not while this one runs.
+            if (idxMeta.Type == IndexType.BTree && idxMeta.KeyFormat == IndexMetadata.DynamicKeyFormat)
+            {
+                (carryOver ??= new List<IndexMetadata>()).Add(idxMeta);
+                continue;
+            }
+
             CollectionIndexDefinition<T> definition;
             try
             {

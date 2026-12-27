@@ -100,6 +100,7 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
             _btreeIndex = new BTreeIndex(storage, indexOptions, rootPageId);
             _vectorIndex = null;
             _spatialIndex = null;
+            KeyFormat = TargetKeyFormat;
         }
     }
 
@@ -618,28 +619,10 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
             && (Equals(oldKeyValue, keyValue) || ConvertToIndexKey(oldKeyValue).Data.SequenceEqual(userKey.Data)))
             return; // key unchanged
 
-        // Every id key starts with its type's prefix byte, so the entries of this value lie in
-        // [user key][prefix] .. [user key][prefix + 1]. Bounding the scan there skips the entries
-        // of longer values starting with this one (e.g. "10", "11", ... when checking "1").
         var ownIdKey = _mapper.ToIndexKey(_mapper.GetId(document));
-        var idPrefix = ownIdKey.Data[0];
-        var minComposite = CreateIdPrefixBoundary(userKey, idPrefix);
-        var maxComposite = CreateIdPrefixBoundary(userKey, (byte)(idPrefix + 1));
-
-        foreach (var entry in _btreeIndex!.Range(minComposite, maxComposite, IndexDirection.Forward, transaction?.TransactionId))
-        {
-            var idPart = entry.Key.Data.Slice(userKey.Data.Length);
-            if (idPart.SequenceEqual(ownIdKey.Data))
-                continue; // this document's own entry
-
-            // A longer value whose next byte is the prefix byte itself still falls in the range
-            // (e.g. "ab\u0002c" when checking "ab"); for fixed-size ids its id part has the wrong length.
-            if (s_fixedSizeId && idPart.Length != ownIdKey.Data.Length)
-                continue;
-
+        if (TypedIndexKey.HeldByAnotherDocument(_btreeIndex!, userKey, ownIdKey, s_fixedSizeId, transaction?.TransactionId))
             throw new BLiteValidationException(
                 $"Duplicate key violation for unique index '{_definition.Name}'");
-        }
     }
 
     /// <summary>
@@ -705,14 +688,8 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     /// This allows duplicate user keys while maintaining BTree uniqueness.
     /// Format: [UserKeyBytes] + [DocumentIdKey]
     /// </summary>
-    private IndexKey CreateCompositeKey(IndexKey userKey, IndexKey documentIdKey)
-    {
-        // Allocate once — ownership is transferred to IndexKey.FromOwnedArray, no second copy.
-        var compositeBytes = new byte[userKey.Data.Length + documentIdKey.Data.Length];
-        userKey.Data.CopyTo(compositeBytes.AsSpan(0, userKey.Data.Length));
-        documentIdKey.Data.CopyTo(compositeBytes.AsSpan(userKey.Data.Length));
-        return IndexKey.FromOwnedArray(compositeBytes);
-    }
+    private static IndexKey CreateCompositeKey(IndexKey userKey, IndexKey documentIdKey)
+        => TypedIndexKey.Compose(userKey, documentIdKey);
 
     /// <summary>
     /// Creates a composite key for range query boundary.
@@ -890,15 +867,102 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     /// when this full-text index was written with another analyzer version or holds keys it did not
     /// write (e.g. from an older BLite that read it as a plain B-tree); or when this double- or
     /// float-keyed B-tree index holds a key of -0.0 written before -0.0 and +0.0 shared a key, or
-    /// a key of a NaN with the sign bit clear written before every NaN took the key of <see cref="double.NaN"/>.
+    /// a key of a NaN with the sign bit clear written before every NaN took the key of <see cref="double.NaN"/>;
+    /// or when a <see cref="DynamicCollection"/> wrote this B-tree index with its own keys, which have no
+    /// document id (#362), or the property has changed type since the index was written.
     /// </summary>
     internal bool NeedsKeyFormatMigration =>
+        (_btreeIndex != null && KeyFormat == IndexMetadata.DynamicKeyFormat)
+        || (_btreeIndex != null && KeyFormat >= IndexMetadata.CheckedTypedKeyFormat && KeyFormat != TargetKeyFormat) ||
         (_btreeIndex != null && KeyFormat < IndexMetadata.CurrentKeyFormat && IsDecimalKeyed)
         || HoldsLegacyDoubleKey()
         || (_fullTextIndex != null && (KeyFormat != FullTextIndex.FormatVersion || _fullTextIndex.HasForeignKeys()));
 
     /// <summary>The key format a rebuilt copy of this index is written in.</summary>
-    internal byte TargetKeyFormat => _fullTextIndex != null ? FullTextIndex.FormatVersion : IndexMetadata.CurrentKeyFormat;
+    internal byte TargetKeyFormat =>
+        _fullTextIndex != null ? FullTextIndex.FormatVersion
+        : _btreeIndex != null ? TypedIndexKey.FormatOf(KeyKind)
+        : IndexMetadata.CurrentKeyFormat;
+
+    private TypedKeyKind? _keyKind;
+
+    /// <summary>
+    /// What the keys of this B-tree index are made of, as far as they can be derived from the stored
+    /// document: Unknown if the property's path is not that of a field, e.g. because it is renamed.
+    /// </summary>
+    private TypedKeyKind KeyKind => _keyKind ??= DetermineKeyKind();
+
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026",
+        Justification = "The collection that owns this index requires unreferenced code and reads the same schema when it opens.")]
+    private TypedKeyKind DetermineKeyKind()
+        => SingleKeyType() is { } type && IsFieldPath(_mapper.GetSchema(), _definition.PropertyPaths[0])
+            ? TypedIndexKey.KindOf(type)
+            : TypedKeyKind.Unknown;
+
+    private static bool IsFieldPath(BsonSchema? schema, string path)
+    {
+        foreach (var name in path.Split('.'))
+        {
+            BsonField? field = null;
+            if (schema != null)
+                foreach (var candidate in schema.Fields)
+                    if (candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) field = candidate;
+            if (field == null) return false;
+            schema = field.NestedSchema;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// True for a B-tree index of an earlier release, where a <see cref="DynamicCollection"/> may have
+    /// written entries that queries do not find, or left entries that no longer hold (#362).
+    /// </summary>
+    internal bool NeedsEntryCheck =>
+        _btreeIndex != null && KeyFormat < IndexMetadata.CheckedTypedKeyFormat && KeyFormat != IndexMetadata.DynamicKeyFormat;
+
+    /// <summary>
+    /// Whether every entry ends with the id of the document it points to, no document has two
+    /// entries, and the documents without an entry have no key. <paramref name="documents"/> has the
+    /// fingerprint of the id key of every document (see <see cref="IdFingerprint"/>) by location
+    /// (see <see cref="PackLocation"/>). The documents themselves are read, with <paramref name="load"/>, only when they have no entry.
+    /// </summary>
+    internal bool EntriesMatch(Dictionary<ulong, (int Length, ulong Hash)> documents, Func<DocumentLocation, T?> load)
+    {
+        var seen = new HashSet<ulong>();
+        foreach (var entry in _btreeIndex!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, null))
+        {
+            var location = PackLocation(entry.Location);
+            if (!documents.TryGetValue(location, out var id)
+                || entry.Key.Data.Length <= id.Length
+                || IdFingerprint(entry.Key.Data[^id.Length..]) != id
+                || !seen.Add(location))
+                return false;
+        }
+
+        if (seen.Count == documents.Count) return true;
+        foreach (var location in documents.Keys)
+        {
+            if (seen.Contains(location)) continue;
+            if (load(new DocumentLocation((uint)(location >> 16), (ushort)location)) is { } document && _definition.TryGetKey(document, out var key) && key != null)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A location as one number. As a key, <see cref="DocumentLocation"/> itself would give every
+    /// document of a page the same hash code.
+    /// </summary>
+    internal static ulong PackLocation(DocumentLocation location) => (ulong)location.PageId << 16 | location.SlotIndex;
+
+    /// <summary>Length and FNV-1a hash of an id key: smaller to keep for every document than the key.</summary>
+    internal static (int Length, ulong Hash) IdFingerprint(ReadOnlySpan<byte> idKey)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var b in idKey)
+            hash = unchecked((hash ^ b) * 1099511628211UL);
+        return (idKey.Length, hash);
+    }
 
     /// <summary>
     /// Whether the indexed text of <paramref name="document"/> contains every term of
