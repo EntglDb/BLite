@@ -653,15 +653,15 @@ A key is a string of bytes, and keys are compared byte by byte as unsigned value
 | `decimal`                  | Decimal                                        |
 | `string`, `ObjectId`, `Guid` | The same type                                |
 | `byte[]`                   | `02` + the bytes                               |
-| Any other type, and indexes on several properties | String: the text .NET gives for the value |
+| Any other type, and, in format 1, indexes on several properties | String: the text .NET gives for the value |
 
 The last row is not portable. The text of a `DateOnly` or a `TimeOnly`, for example, depends on the culture of the process that wrote it, and its order is not the order of the values. Do not search such an index: read the documents instead.
 
-Up to 5.4 the format is 1. From 5.5 it is 16 plus the kind of key, which tells a program that does not have the .NET type how to derive the key from a stored document. The keys are the same in both.
+Up to 5.4 the format is 1. From 5.5 it is 16 plus the kind of key, which tells a program that does not have the .NET type how to derive the key from a stored document. The keys are the same in both, except those on several properties.
 
 | Format | Property type                                        |
 |:-------|:-----------------------------------------------------|
-| 16     | Not derivable from one stored field: several properties, a renamed field, a value converter |
+| 16     | Not derivable from the stored field: it is renamed, or has a value converter |
 | 17     | `string`                                             |
 | 18     | `int`                                                |
 | 19     | `long`, enum                                         |
@@ -677,6 +677,9 @@ Up to 5.4 the format is 1. From 5.5 it is 16 plus the kind of key, which tells a
 | 29     | `TimeSpan`, as text                                  |
 | 30     | `DateOnly`, as text                                  |
 | 31     | `TimeOnly`, as text                                  |
+| 32     | Several properties                                   |
+
+In format 32 the key of the property is made of the keys of all the properties, in order. Each is `02` for null; otherwise `03`, the key of the value as in the table above with every byte `00` written as `00 FF`, and `00 01`. A type keyed as text has the text of the invariant culture; `DateOnly` and `TimeOnly` have the ISO 8601 one (`2026-02-28`, `23:59:01.0000000`). An example, for the string `a` and the Int32 1: `03 02 61 00 01 03 02 80 00 FF 00 FF 01 00 01`.
 
 *Format 2: indexes of schema-less collections.* The key is the property alone, and equal keys are allowed. The document id is not in the key. Null values are indexed; documents without the field are not. All the numeric types share one order:
 
