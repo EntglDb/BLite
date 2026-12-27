@@ -78,6 +78,17 @@ internal static class KvPage
     public static ushort GetFreeSpaceEnd(ReadOnlySpan<byte> page)
         => BinaryPrimitives.ReadUInt16LittleEndian(page[FreeSpaceEndOff..]);
 
+    /// <summary>Next page of the chain (used by directory pages only), 0 if this is the last one.</summary>
+    public static uint GetNextPageId(ReadOnlySpan<byte> page)
+        => PageHeader.ReadFrom(page).NextPageId;
+
+    public static void SetNextPageId(Span<byte> page, uint nextPageId)
+    {
+        var hdr = PageHeader.ReadFrom(page);
+        hdr.NextPageId = nextPageId;
+        hdr.WriteTo(page);
+    }
+
     /// <summary>
     /// Returns the slot span for entry <paramref name="slotIndex"/> (10 bytes, mutable).
     /// </summary>
@@ -130,6 +141,10 @@ internal static class KvPage
         var valueLen = (int)GetValueLen(slot);
         return BinaryPrimitives.ReadInt64LittleEndian(page.Slice(off + keyLen + valueLen, ExpirySize));
     }
+
+    /// <summary>True when the entry of a slot has an expiry and it has passed.</summary>
+    public static bool IsExpired(ReadOnlySpan<byte> page, ReadOnlySpan<byte> slot, long nowTicks)
+        => GetExpiryTicks(page, slot) is var expiry && expiry > 0 && nowTicks > expiry;
 
     // ─── Write helpers ────────────────────────────────────────────────────────
 
@@ -258,6 +273,64 @@ internal static class KvPage
         Initialize(page, pageId);
         foreach (var (k, v, exp) in live)
             TryInsert(page, k, v, exp);
+    }
+
+    // ─── Directory pages ──────────────────────────────────────────────────────
+
+    // A directory page is a KV page whose entries list the data pages: key "p{pageId}", value the
+    // page ID as a 4-byte little-endian integer. Directory pages are chained through NextPageId.
+
+    /// <summary>Adds a data page to a directory page. Returns false when the directory page is full.</summary>
+    public static bool TryAddDirectoryEntry(Span<byte> page, uint dataPageId)
+    {
+        Span<byte> value = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(value, dataPageId);
+        return TryInsert(page, Encoding.UTF8.GetBytes(DirectoryKey(dataPageId)), value, 0);
+    }
+
+    /// <summary>
+    /// True when the directory page may be unable to take one more data page. The entry of a page
+    /// ID with fewer digits is shorter, so up to one more entry may still fit.
+    /// </summary>
+    public static bool IsDirectoryFull(ReadOnlySpan<byte> page)
+    {
+        var longestEntry = DirectoryKey(uint.MaxValue).Length + 4;
+        return GetFreeSpaceEnd(page) - (SlotsStart + (GetEntryCount(page) + 1) * SlotSize) < longestEntry;
+    }
+
+    /// <summary>True when the page holds entries and all of them are those of a directory page.</summary>
+    public static bool IsDirectory(ReadOnlySpan<byte> page)
+    {
+        var count = GetEntryCount(page);
+        for (int i = 0; i < count; i++)
+        {
+            var slot  = SlotAt(page, i);
+            var value = GetValueSpan(page, slot);
+            if (HasExpiry(slot) || value.Length != 4) return false;
+            var key = DirectoryKey(BinaryPrimitives.ReadUInt32LittleEndian(value));
+            if (!GetKeySpan(page, slot).SequenceEqual(Encoding.UTF8.GetBytes(key))) return false;
+        }
+        return count > 0;
+    }
+
+    private static string DirectoryKey(uint dataPageId)
+        => "p" + dataPageId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>True when the counters and every slot stay inside the page, so that it can be read.</summary>
+    public static bool IsWellFormed(ReadOnlySpan<byte> page)
+    {
+        var count        = GetEntryCount(page);
+        var freeSpaceEnd = GetFreeSpaceEnd(page);
+        if (freeSpaceEnd > page.Length || SlotsStart + count * SlotSize > freeSpaceEnd) return false;
+
+        for (int i = 0; i < count; i++)
+        {
+            var slot = SlotAt(page, i);
+            var end  = GetDataOffset(slot) + GetKeyLen(slot) + (long)GetValueLen(slot)
+                       + (HasExpiry(slot) ? ExpirySize : 0);
+            if (GetDataOffset(slot) < freeSpaceEnd || end > page.Length) return false;
+        }
+        return true;
     }
 
     /// <summary>Computes the minimum page size needed to fit a given entry.</summary>
