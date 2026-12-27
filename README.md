@@ -6,24 +6,21 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/sponsor-Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/lucafabbriu)
 ![Build Status](https://img.shields.io/badge/build-passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Platform](https://img.shields.io/badge/platform-.NET%2010%20%7C%20netstandard2.1-purple)
+![Platform](https://img.shields.io/badge/platform-.NET%2010%20%7C%20.NET%2011%20%7C%20netstandard2.1-purple)
 ![Status](https://img.shields.io/badge/status-stable-brightgreen)
 
 **BLite** is an embedded, ACID-compliant, document-oriented database built from scratch for **maximum performance** and **zero allocation**. It leverages modern .NET features like `Span<T>`, `Memory<T>`, and Source Generators to eliminate runtime overhead.
 
-> **Compatibility**: Targets **net10.0** and **netstandard2.1** — works with .NET 5+, Unity, Xamarin, MAUI, and any netstandard2.1-compatible runtime.
+> **Compatibility**: Targets **net10.0**, **net11.0** and **netstandard2.1** — works with .NET 5+, Unity, Xamarin, MAUI, and any netstandard2.1-compatible runtime.
 
 > [!NOTE]
-> **v5.0.0 is now available!** BLite 5 introduces transparent **AES-256-GCM encryption at rest**, a formal **audit trail** (IBLiteAuditSink, BLiteMetrics, OpenTelemetry), full **GDPR compliance primitives** ([PersonalData], subject export, CDC field masking, GdprMode.Strict), **multi-process WAL** (.wal-shm), and **generalized retention policies**. See the sections below for details, or install now:
-> ```
-> dotnet add package BLite --version 5.0.0
-> ```
+> **New in 5.5**: a [VS Code extension](#️-tools) to browse and edit databases, BLQL on fields inside other documents, working [compound indexes](#-compound-indexes-typed-collections), and `sbyte`, `short`, `ushort`, `uint` and `ulong` properties.
+>
+> **Upgrading from 5.4 or earlier**: 5.5 fixes defects that lost key-value entries and left indexes wrong, and repairs existing databases when it first opens them. Do not go back to 5.4 on a database with compound indexes. Read the upgrade notes in the [changelog](https://github.com/EntglDb/BLite/blob/main/CHANGELOG.md).
+>
+> **Upgrading from 3.x**: since 4.0 every data method is async-only (`InsertAsync`, `FindByIdAsync`, `SaveChangesAsync`, …).
 
 ---
-
-> [!IMPORTANT]
-> **v4.0.0 — Breaking Change: Async-Only CRUD API**
-> Synchronous data methods (`Insert`, `Update`, `Delete`, `FindById`, `FindAll`, `Find`, `InsertBulk`, `UpdateBulk`, `DeleteBulk`, `Count`) have been **removed** from `DocumentCollection<TId, T>` and `DynamicCollection`. Only `*Async` variants are available. Update all call sites to use `await InsertAsync(...)`, `await FindByIdAsync(...)`, etc., and `SaveChangesAsync()` as the commit path.
 
 ## 🚀 Why BLite?
 
@@ -62,7 +59,7 @@ var users = collection.AsQueryable()
 
 ### 🔍 Advanced Indexing
 - **B-Tree Indexes**: Logarithmic time complexity for lookups.
-- **Composite Indexes**: Support for multi-column keys.
+- **Compound Indexes**: One index, unique if you want, over several properties of a typed collection.
 - **Nested Property Indexes**: Index on embedded sub-object fields using lambda expressions (`x => x.Address.City`) for typed collections, or dot-notation strings (`"address.city"`) for schema-less collections. Intermediate null values are safely skipped.
 - **Vector Search (HNSW)**: Fast similarity search for AI embeddings using Hierarchical Navigable Small World algorithm.
 - **Full-Text Search (BM25)**: Inverted index on string properties, with accent- and case-insensitive matching and BM25-ranked results.
@@ -95,6 +92,21 @@ var italianCustomers = db.Customers.AsQueryable()
 
 > **Note**: If an intermediate property is `null` (e.g. `Address` is `null`) the record is simply skipped by the indexer — no exception is thrown.
 
+#### 🔗 Compound Indexes (Typed Collections)
+
+Select several properties with an anonymous type. A unique compound index refuses a second document with the same combination of values, nulls included:
+
+```csharp
+await db.Bookings.CreateIndexAsync(b => new { b.Room, b.Day }, "room_day", unique: true);
+
+// Read a range: each bound has a value for every property
+await foreach (var b in db.Bookings.QueryIndexAsync("room_day",
+    new { Room = 7, Day = 1 },
+    new { Room = 7, Day = 31 })) { ... }
+```
+
+LINQ queries do not use compound indexes yet: add an index on a single property for those. The selector can contain only properties; anything else throws an `ArgumentException`. Before 5.5 these indexes did not work, and 5.5 rebuilds them on the first open.
+
 ### 🔎 BLQL — BLite Query Language
 MQL-inspired query language for schema-less (`DynamicCollection`) scenarios. Filter, sort, project, and page `BsonDocument` results using either a fluent C# API or JSON strings — no compile-time types required.
 
@@ -115,6 +127,7 @@ var docs = col.Query()
     .ToList();
 ```
 
+- **Nested fields** *(v5.5.0)*: a path such as `"address.city"` in filters and sorts, using a B-tree index on the same path.
 - **Comparison**: `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$exists`, `$type`, `$regex`.
 - **String**: `$startsWith`, `$endsWith`, `$contains` — ordinal comparison, no regex interpretation.
 - **Array**: `$elemMatch` (scalar and document arrays), `$size`, `$all`.
@@ -401,7 +414,7 @@ Each transaction starts by replaying what other processes have committed since. 
 
 Every process that opens the database must run a BLite version later than 5.2.3. Older versions don't track the WAL generation in the `.wal-shm`, so in a mixed deployment a process can still read, and checkpoint back over newer data, pages from a WAL another process has already checkpointed and truncated ([#197](https://github.com/EntglDb/BLite/issues/197)). Commit through `Transaction.CommitAsync` (group commit): the direct commit path `CommitTransactionAsync(ulong)` and two-phase commit (`PrepareTransactionAsync`, `MarkTransactionCommittedAsync`) throw `NotSupportedException` in multi-process mode ([#188](https://github.com/EntglDb/BLite/issues/188)).
 
-### �📡 Change Data Capture (CDC)
+### 📡 Change Data Capture (CDC)
 Real-time event streaming for database changes with transactional consistency.
 
 - **Zero-Allocation**: Events are only captured when watchers exist; no overhead when disabled.
@@ -452,7 +465,7 @@ using var db = new AppDbContext("orders.db", config);
 
 In both modes the WAL is synced before a page a commit freed is written to the database file, before a checkpoint copies pages to the database file, when the WAL is truncated, and when the database is closed cleanly. A power loss can therefore drop recent commits in `Normal` mode, but never keep the free of a page while losing the commit that freed it, so documents never come back pointing at freed or reused pages ([#260](https://github.com/EntglDb/BLite/issues/260)). The cost lands on checkpoints, not commits: each time the WAL passes 16 MB a checkpoint syncs a few times, and commits wait for one sync and the truncation while it finishes.
 
-### � Native TimeSeries
+### ⏱️ Native TimeSeries
 A dedicated `PageType.TimeSeries` — an append-only page format optimised for high-throughput time-ordered data. Introduced natively in **1.12**; the typed `DocumentDbContext` fluent API (`HasTimeSeries`) was added in **3.3.0**.
 
 - **No background threads**: pruning fires transparently on insert (every 1 000 docs or 5 min).
@@ -468,13 +481,13 @@ await engine.CommitAsync();
 // Insert as normal — routing to TS pages is automatic
 var doc = sensors.CreateDocument(
     ["deviceId", "temperature", "timestamp"],
-    b => b.Set("deviceId", "sensor-42")
-          .Set("temperature", 23.5)
-          .Set("timestamp", DateTime.UtcNow));
+    b => b.AddString("deviceId", "sensor-42")
+          .AddDouble("temperature", 23.5)
+          .AddDateTime("timestamp", DateTime.UtcNow));
 await sensors.InsertAsync(doc);
 
 // Force prune immediately (useful in tests)
-sensors.ForcePrune();
+await sensors.ForcePruneAsync();
 ```
 
 #### Typed API (`DocumentDbContext` — added in 3.3.0)
@@ -499,19 +512,17 @@ await db.SensorReadings.InsertAsync(new SensorReading
 await db.SaveChangesAsync();
 
 // Force prune (useful in tests / maintenance)
-db.SensorReadings.ForcePrune();
+await db.SensorReadings.ForcePruneAsync();
 ```
 
-### �🔄 Hot Backup
-BLite supports hot backups of live databases without blocking readers. The engine uses a combination of the commit lock and WAL checkpointing to ensure the backup is a fully consistent, standalone database file.
+### 💾 Hot Backup
+`BLiteEngine` backs up a live database without blocking readers. It uses a combination of the commit lock and WAL checkpointing to ensure the backup is a fully consistent, standalone database file.
 
 ```csharp
-// 1. Embedded mode (DocumentDbContext)
-await db.BackupAsync("backups/mydb-2026-02-25.blite", cancellationToken);
-
-// 2. Schema-less mode (BLiteEngine)
-await engine.BackupAsync("backups/mydb-backup.blite");
+await engine.BackupAsync("backups/mydb-backup.blite", cancellationToken);
 ```
+
+`DocumentDbContext` does not have this method.
 
 ### ⚡ Async Read Operations
 
@@ -580,9 +591,10 @@ The source generator handles a wide range of modern C# patterns:
 | Feature | Support | Description |
 | :--- | :---: | :--- |
 | **Property Inheritance** | ✅ | Properties from base classes are automatically included in serialization |
-| **Private Setters** | ✅ | Properties with `private set` are correctly deserialized using Expression Trees |
-| **Init-Only Setters** | ✅ | Properties with `init` are supported via runtime compilation |
+| **Private Setters** | ✅ | Properties with `private set` are set without reflection on .NET 8+ (`[UnsafeAccessor]`), with reflection on `netstandard2.1` |
+| **Init-Only Setters** | ✅ | Properties with `init` are set the same way |
 | **Private Constructors** | ✅ | Deserialization works even without parameterless public constructor |
+| **Integer Types** | ✅ | `int`, `long`, `byte`, enums and, since 5.5, `sbyte`, `short`, `ushort`, `uint`, `ulong`. An index on `byte` or on one of these five does not make queries faster |
 | **Advanced Collections** | ✅ | `IEnumerable<T>`, `ICollection<T>`, `IList<T>`, `HashSet<T>`, and more |
 | **Nullable Value Types** | ✅ | `ObjectId?`, `int?`, `DateTime?` are correctly serialized/deserialized |
 | **Nullable Collections** | ✅ | `List<T>?`, `string?` with proper null handling |
@@ -595,8 +607,7 @@ The source generator handles a wide range of modern C# patterns:
 | Scenario | Status | Reason |
 | :--- | :---: | :--- |
 | **Computed Properties** | ⚠️ Excluded | Getter-only properties without backing fields are intentionally skipped (e.g., `FullName => $"{First} {Last}"`) |
-| **Constructor Logic** | ⚠️ Bypassed | Deserialization uses `FormatterServices.GetUninitializedObject()` to avoid constructor execution |
-| **Constructor Validation** | ⚠️ Not Executed | Validation logic in constructors won't run during deserialization - use Data Annotations instead |
+| **Constructors** | ⚠️ Executed | Deserialization calls a constructor, parameterless or with parameters named like properties, so its logic and validation run on every read. If none fits, the build warns (`BLITE010`) and the object is created without one |
 
 > **💡 Best Practice**: For relationships between entities, prefer **referencing** (storing ObjectIds) over **embedding** (full nested objects) to avoid data duplication and maintain consistency. See tests in `CircularReferenceTests.cs` for implementation patterns.
 
@@ -619,7 +630,7 @@ BLite supports standard .NET Data Annotations for mapping and validation:
 > [!IMPORTANT]
 > Validation attributes (`[Required]`, `[Range]`, etc.) throw a `System.ComponentModel.DataAnnotations.ValidationException` during serialization if rules are violated.
 
-### � `IDocumentCollection<TId, T>` Abstraction *(v3.5.0)*
+### 🧩 `IDocumentCollection<TId, T>` Abstraction *(v3.5.0)*
 Typed collections implement the `IDocumentCollection<TId, T>` interface — a clean contract covering async CRUD, bulk operations, and LINQ. This makes constructor injection and unit-test mocking straightforward without binding to the concrete `DocumentCollection` class.
 
 ```csharp
@@ -635,13 +646,14 @@ public class OrderService
 }
 ```
 
-### �🗝️ Embedded Key-Value Store
+### 🗝️ Embedded Key-Value Store
 BLite 3.2.0 ships a persistent key-value store **co-located in the same database file** — no extra process, no extra file. Access it via `IBLiteKvStore` on any `BLiteEngine` or `DocumentDbContext`.
 
 - **Raw bytes**: values are `byte[]` / `ReadOnlySpan<byte>` — serialize however you like.
 - **Optional TTL**: per-entry expiry with lazy purge (`PurgeExpired()`) or auto-purge on open.
 - **Prefix scan**: enumerate all keys with a given prefix.
-- **Atomic batches**: set + delete multiple keys under a single lock acquisition.
+- **Many keys, many threads** *(v5.5.0)*: the store grows with the file and is safe for concurrent use. A value must fit in one page. Up to 5.4 it lost keys past about 12 MB with the default settings; 5.5 finds them again on the first open.
+- **Batches**: set + delete multiple keys under a single lock acquisition.
 
 ```csharp
 using var engine = new BLiteEngine("data.db");
@@ -663,7 +675,7 @@ kv.Refresh("session:abc", TimeSpan.FromHours(2));
 // Prefix scan
 IEnumerable<string> sessionKeys = kv.ScanKeys("session:");
 
-// Atomic batch (one lock)
+// Batch (one lock)
 kv.Batch()
   .Set("k1", data1)
   .Set("k2", data2, TimeSpan.FromMinutes(30))
@@ -715,6 +727,15 @@ User user = await cache.GetOrSetAsync("user:42",
     factory: async ct => await db.LoadUserAsync(42, ct),
     options: new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1) });
 ```
+
+---
+
+## 🛠️ Tools
+
+- **[BLite for VS Code](https://marketplace.visualstudio.com/items?itemName=EntglDb.blite)** *(preview)*: a document grid with simple filters, editing with undo, indexes, search, import and export, and C# class generation. Install it from the Extensions view or with `code --install-extension EntglDb.blite`. See its [README](https://github.com/EntglDb/BLite/blob/main/tools/BLite.VSCode/README.md).
+- **[BLite Studio](https://blitedb.com/studio)**: a desktop app for Windows, Linux and macOS, with a BLQL editor, a GDPR inspector and audit metrics.
+
+![A collection and one of its documents in VS Code](https://raw.githubusercontent.com/EntglDb/BLite/main/tools/BLite.VSCode/images/document.png)
 
 ---
 
@@ -794,7 +815,7 @@ using (var txn = db.BeginTransaction())
 
 ---
 
-## � Schema-less API (BLiteEngine / DynamicCollection)
+## 📄 Schema-less API (BLiteEngine / DynamicCollection)
 
 When compile-time types are not available — server-side query processing, scripting, migrations, or interop scenarios — BLite exposes a **fully schema-less BSON API** via `BLiteEngine` and `DynamicCollection`.
 
@@ -822,9 +843,9 @@ engine.DropCollection("orders");
 var doc = orders.CreateDocument(
     ["status", "total", "currency"],
     b => b
-        .Set("status",   "pending")
-        .Set("total",    199.99)
-        .Set("currency", "EUR"));
+        .AddString("status",   "pending")
+        .AddDouble("total",    199.99)
+        .AddString("currency", "EUR"));
 
 BsonId id = await orders.InsertAsync(doc, ct);
 
@@ -943,6 +964,10 @@ orders.DropIndex("idx_status");
 ```
 
 A unique index rejects a second document with the same value (`InvalidOperationException`); `DynamicCollection` indexes an explicit BSON `null` and rejects a second one, whereas typed collections do not index `null` keys, so any number of documents may hold `null` in a unique-indexed property.
+
+### Writing to the collections of a DocumentDbContext
+
+Since 5.5 a schema-less write to a typed collection keeps the application's indexes right; before, it left them wrong. If an index key cannot be derived, the write throws a `BLiteValidationException` and changes nothing: this concerns fields in a compound index, renamed properties and properties with a value converter. Schema-less queries do not use typed indexes: they scan the documents.
 
 ### Reading BsonDocument fields
 
@@ -1211,7 +1236,7 @@ The JSON parser is **hardened against BLQL-injection**:
 
 ---
 
-## �🗺️ Roadmap & Status
+## 🗺️ Roadmap & Status
 
 We are actively building the core. Here is where we stand:
 
@@ -1227,10 +1252,10 @@ We are actively building the core. Here is where we stand:
 - ✅ **Nested Property Indexes**: Index on embedded sub-object fields via lambda paths (`x => x.Address.City`) for typed collections and dot-notation strings (`"address.city"`) for schema-less collections. Null intermediates skipped.
 - ✅ **Projection Push-down**: SELECT (and WHERE+SELECT) lambdas compile to a single-pass raw-BSON reader — `T` is never instantiated. `IBLiteQueryable<T>` preserves the async chain across all LINQ operators.
 - ✅ **BLQL**: MQL-inspired query language for `DynamicCollection` — filter, sort, project and page `BsonDocument` results from JSON strings or via a fluent C# API. Full operator set: comparison, string (`$startsWith`, `$endsWith`, `$contains`), array (`$elemMatch`, `$size`, `$all`), arithmetic (`$mod`), logical, geospatial (`$geoWithin`, `$geoNear`), and vector (`$nearVector`). Security-hardened against injection, ReDoS, and division-by-zero.
-- ✅ **Native TimeSeries**: Dedicated `PageType.TimeSeries` (12) with append-only layout, `LastTimestamp` header field and automatic retention-based pruning. Triggered on insert — no background threads. `SetTimeSeries()`, `ForcePrune()`, `IsTimeSeries`, `GetTimeSeriesConfig()` on `DynamicCollection`. Studio UI: TimeSeries tab, TS badge in sidebar.
+- ✅ **Native TimeSeries**: Dedicated `PageType.TimeSeries` (12) with append-only layout, `LastTimestamp` header field and automatic retention-based pruning. Triggered on insert — no background threads. `SetTimeSeries()`, `ForcePruneAsync()`, `IsTimeSeries`, `GetTimeSeriesConfig()` on `DynamicCollection`. Studio UI: TimeSeries tab, TS badge in sidebar.
 - ✅ **Page Compaction on Delete**: Intra-page space is reclaimed on every delete — live documents are packed toward the top of the page, `FreeSpaceEnd` is updated and the free-space map is refreshed immediately. Deleted bytes are reusable without a VACUUM pass.
-- ✅ **Typed TimeSeries (DocumentDbContext)**: `HasTimeSeries(x => x.Timestamp, retention)` fluent API on `EntityTypeBuilder<T>`. Configure a typed `DocumentDbContext` collection as a TimeSeries source from `OnModelCreating`. `ForcePrune()` available on `DocumentCollection<TId, T>`.
-- ✅ **Auto ID Fallback for `string` and `Guid` (v3.4.0)**: primary keys of type `string` are auto-generated as CUID-style strings and `Guid` keys use `Guid.NewGuid()` — no manual ID assignment required on insert. Fixed index navigation for number-based indexes.
+- ✅ **Typed TimeSeries (DocumentDbContext)**: `HasTimeSeries(x => x.Timestamp, retention)` fluent API on `EntityTypeBuilder<T>`. Configure a typed `DocumentDbContext` collection as a TimeSeries source from `OnModelCreating`. `ForcePruneAsync()` available on `DocumentCollection<TId, T>`.
+- ✅ **Auto ID Fallback for `string` and `Guid` (v3.4.0)**: primary keys of type `string` are auto-generated as ULIDs and `Guid` keys use `Guid.NewGuid()` — no manual ID assignment required on insert. Fixed index navigation for number-based indexes.
 - ✅ **`IDocumentCollection<TId, T>` Abstraction (v3.5.0)**: typed collections implement `IDocumentCollection<TId, T>` — a clean interface covering CRUD, LINQ, async, and bulk operations (`Update`, `UpdateBulk`, `Delete`, `DeleteBulk`). Enables constructor injection and mocking without coupling to the concrete `DocumentCollection` class.
 - ✅ **CDC Watch on `DynamicCollection` (v3.6.0)**: `DynamicCollection.Watch()` adds real-time change streams to the schema-less API — previously only available on typed `DocumentCollection<TId, T>`.
 - ✅ **HNSW Vector Search Correctness (v3.6.2)**: full correctness pass — fixes `AllocateNode` overflow, neighbor link integrity, `SelectNeighbors` heuristic, random level distribution (`mL = 1/ln(M)`), and index persistence across close/reopen. 12 dedicated edge-case tests added.
@@ -1245,6 +1270,9 @@ We are actively building the core. Here is where we stand:
 - ✅ **Generalized Retention Policy (v5.0.0)**: `HasRetentionPolicy` now applies to any typed collection (not only `TimeSeries`). Supports `maxAge`, `maxDocumentCount`, and configurable `RetentionTrigger` (on-insert or scheduled).
 - ✅ **Secure Erase & VACUUM (v5.0.0)**: Deleting a document zero-fills its bytes on the page; `VacuumAsync()` compacts the database, reclaims free space and, with `VacuumOptions.SecureErase` (the default), zero-fills the free space of every page, for GDPR Art. 17.
 - ✅ **Multi-Process WAL (v5.0.0)**: `.wal-shm` sidecar enables N-reader / 1-writer access across OS processes. Opt in via `PageFileConfig.AllowMultiProcessAccess = true`.
+- ✅ **Full-Text Search (v5.3.0)**: inverted index with BM25 ranking, on typed and schema-less collections.
+- ✅ **Conflict Detection and WAL Sync Modes (v5.4.0)**: two transactions that change the same page cannot both commit; `WalSyncMode.EveryCommit` makes each commit survive a power loss. Adds `net11.0`.
+- ✅ **VS Code Extension, BLQL on Nested Fields, Compound Indexes (v5.5.0)**: plus repairs for key-value entries and typed indexes damaged by earlier versions.
 
 ## 🔮 Future Vision
 
@@ -1266,7 +1294,7 @@ We are actively building the core. Here is where we stand:
 We welcome contributions! This is a great project to learn about database internals, B-Trees, and high-performance .NET.
 
 ### How to Build
-1. **Clone**: `git clone https://github.com/mrdevrobot/BLite.git`
+1. **Clone**: `git clone https://github.com/EntglDb/BLite.git`
 2. **Build**: `dotnet build`
 3. **Test**: `dotnet test` (We have comprehensive tests for Storage, Indexing, and LINQ).
 
@@ -1277,7 +1305,7 @@ We welcome contributions! This is a great project to learn about database intern
 
 ---
 
-## � Acknowledgements
+## 🙏 Acknowledgements
 
 Special thanks to the community members who helped improve BLite:
 
@@ -1285,7 +1313,7 @@ Special thanks to the community members who helped improve BLite:
 
 ---
 
-## �📝 License
+## 📝 License
 
 Licensed under the MIT License. Use it freely in personal and commercial projects.
 
