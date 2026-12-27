@@ -35,6 +35,7 @@ internal static class FormatFixtures
             ["timeseries"] = TimeSeriesAsync,
             ["keyvalue"] = KeyValueAsync,
             ["wal"] = dir => WalAsync(dir, encrypted: false),
+            ["page-16k"] = Page16KAsync,
             ["encrypted"] = EncryptedAsync,
             ["encrypted-wal"] = dir => WalAsync(dir, encrypted: true),
             ["multifile"] = MultiFileAsync,
@@ -335,6 +336,20 @@ internal static class FormatFixtures
             " Reading the main file alone gives other documents.",
             Collection("docs", [Doc(1, "checkpointed"), Doc(2, "replaced in the log"), Doc(4, "only in the log")]));
         if (encrypted) expected["passphrase"] = Passphrase;
+        return expected;
+    }
+
+    private static async Task<JsonObject> Page16KAsync(string dir)
+    {
+        var docs = Enumerable.Range(1, 200).Select(i => new JsonObject { ["_id"] = SpecValue.Int32(i), ["name"] = SpecValue.String($"name {i:D3}") }).ToArray();
+        using (var engine = new BLiteEngine(Main(dir), PageFileConfig.Default with { GrowthBlockSize = Config.GrowthBlockSize }))
+        {
+            await engine.GetOrCreateCollection("docs", BsonIdType.Int32).CreateIndexAsync("name", "by_name");
+            await InsertAsync(engine, "docs", docs, BsonIdType.Int32);
+        }
+        var expected = Expected("Pages of 16 KB, the default size.", Collection("docs", docs,
+            BTree("by_name", 2, false, docs.Select(d => (d["name"], (JsonNode?)d["_id"]!.DeepClone())))));
+        expected["pageSize"] = PageFileConfig.Default.PageSize;
         return expected;
     }
 

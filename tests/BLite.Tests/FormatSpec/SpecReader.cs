@@ -129,7 +129,8 @@ internal sealed class SpecReader
             var length = I32(file, pos);
             if (length <= 0 || pos + 4 + 12 + length + 16 > file.Length) break; // torn tail
             var plain = new byte[length];
-            aes.Decrypt(file.AsSpan(pos + 4, 12), file.AsSpan(pos + 16, length), file.AsSpan(pos + 16 + length, 16), plain);
+            try { aes.Decrypt(file.AsSpan(pos + 4, 12), file.AsSpan(pos + 16, length), file.AsSpan(pos + 16 + length, 16), plain); }
+            catch (CryptographicException) { break; } // the end of the log, like a torn record
             records.Write(plain);
             pos += 4 + 12 + length + 16;
         }

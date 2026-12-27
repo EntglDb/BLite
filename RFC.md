@@ -159,7 +159,7 @@ Other sizes are possible, because the size is a setting. A reader takes it from 
 
 #### 3.1.2 File Layout
 
-A plain database file is a sequence of pages: page *n* starts at offset *n* × page size. There is nothing before page 0. The file grows in blocks of many pages, so it normally ends with pages of zeros that have never been used.
+A plain database file is a sequence of pages: page *n* starts at offset *n* × page size. There is nothing before page 0. The file grows in blocks of many pages, so it normally has pages of zeros that have never been used, at the end and also between used pages.
 
 | Page | Content |
 |:-----|:--------|
@@ -189,7 +189,7 @@ Offset  Size  Field               Description
 
 **Total:** 32 bytes. Data, Collection and Overflow pages use the slotted page header instead (§3.4); in both, the page type is at offset 4.
 
-`FormatVersion` 0 marks a database whose integer keys are in the little-endian order of early releases. This document does not describe it. A reader must refuse any version it does not know.
+`FormatVersion` 0 marks a database whose integer keys are in the little-endian order of early releases. This document does not describe it. A reader must refuse any version it does not know. BLite itself, up to 5.4.1, writes this field but does not check it.
 
 **Implementation:**
 ```csharp
@@ -400,6 +400,8 @@ IndexCount times:
     u8    Metric                1 Cosine, 2 L2, 3 DotProduct
 ```
 
+`Path` is the path of the field in documents written through the schema-less API (`address.city`), and the name of the .NET property in typed collections (`CreatedAt`). Field names are stored in lower case (§3.7), so compare them without regard to case. A typed property can also be stored under another name, set by an attribute: the path does not tell.
+
 Trailing sections follow, always in this order. A record written by an older version ends early, so read each section only if bytes remain:
 
 ```
@@ -488,7 +490,7 @@ Offset  Size  Field
 48      ...   C-BSON documents, one after the other
 ```
 
-The primary index points at these documents by byte offset (§3.5). Pruning frees whole pages without removing their documents from the index, so an entry may point at a page that is now free, or that has been used again: skip it.
+The primary index points at these documents by byte offset (§3.5). Pruning frees whole pages without removing their documents from the index, so an entry may point at a page that is now free, or that has been used again. Skip the entry if its page is not a time series page, or if the `_id` of the document found there is not the id in the key.
 
 ### 3.12 Multi-File Layout
 
@@ -510,7 +512,7 @@ The high bits of a page id, wherever it is stored, say which file it belongs to:
 | `10`       | Index      | Bits 29–0                                               |
 | `11`       | Collection | Bits 23–0; bits 29–24 are the collection number (0–63)  |
 
-`.slots` is a UTF-8 text file with a line `number,name` for each collection. The index and WAL paths can also be set one by one, so a database may use only part of this layout. If neither an index file nor a collection directory is configured, all 32 bits are a page number of the main file.
+`.slots` is a UTF-8 text file with a line `number,name` for each collection. Lines end with LF, or with CRLF if written on Windows. The index and WAL paths can also be set one by one, so a database may use only part of this layout. If neither an index file nor a collection directory is configured, all 32 bits are a page number of the main file.
 
 ### 3.13 Encryption
 
@@ -618,7 +620,7 @@ A key is a string of bytes, and keys are compared byte by byte as unsigned value
 | Null     | `00`, alone                                                                                |
 | Int32    | `02` + 4 bytes **big-endian**, sign bit inverted                                           |
 | Int64    | `02` + 8 bytes **big-endian**, sign bit inverted                                           |
-| Double   | `02` + 8 bytes **big-endian** of the IEEE bits: all inverted if negative, otherwise only the sign bit. −0.0 is keyed as +0.0, every NaN as the bits `FFF8000000000000` (so it comes before −∞) |
+| Double   | `02` + 8 bytes **big-endian** of the IEEE bits: all inverted if negative, otherwise only the sign bit. −0.0 is keyed as +0.0, every NaN as the bits `FFF8000000000000` (so it comes before −∞); see below for older files |
 | Decimal  | `03` + 17 bytes, see below                                                                 |
 | String   | `02` + UTF-8, with no terminator and no collation                                          |
 | ObjectId | `02` + its 12 bytes, as stored in documents                                                |
@@ -634,7 +636,7 @@ A key is a string of bytes, and keys are compared byte by byte as unsigned value
 
 `class` is `00` for negative numbers, `01` for zero, `02` for positive ones. For zero the other 16 bytes are 0. For negative numbers the 16 bytes after `class` are inverted. Equal values have the same key whatever their number of decimals: 1.5 and 1.50.
 
-**Which key an index uses** depends on its key format, from section 5 of the metadata record (§3.8). The section is missing in older records: every format is then 0.
+**Which key an index uses** depends on its key format, from section 5 of the metadata record (§3.8). The section is missing in older records: every format is then 0. The formats below are those of index types 1 and 3. In a full-text index (type 6), 1 means the layout of §5.4; the other types have 0.
 
 *Primary index.* The key is the document id as a single value. The key format does not apply.
 
@@ -661,10 +663,18 @@ The last row is not portable. The text of a `DateOnly` or a `TimeOnly`, for exam
 - DateTime and DateTimeOffset are Int64: Unix time in milliseconds.
 - String and ObjectId are keyed as above. The remaining types are not indexed.
 
-*Format 0* is what BLite 5.3 and earlier wrote.
+*Format 0* is what older releases wrote: up to 5.1 for typed collections, up to 5.3 for schema-less ones.
 
-- In a typed collection it is format 1, except that a decimal is keyed as the nearest Double.
-- In a schema-less collection it is format 2, except that each numeric type has its own encoding, a Double is `02` + its 8 bytes little-endian, and Decimal128 and Boolean are not indexed.
+- Written by the typed API, it is format 1, except that a decimal is keyed as the nearest Double.
+- Written by the schema-less API, it is format 2, except that each numeric type has its own encoding, a Double is `02` + its 8 bytes little-endian, and Decimal128 and Boolean are not indexed.
+
+The format does not say which of the two it is. Compare the key of the first entry with its document: only the typed one ends with the primary key.
+
+*Exceptions in existing files.* BLite repairs the first two when it opens the collection.
+
+- Before 5.3, a typed index on a `double` or `float` could hold −0.0 as `02 7FFFFFFFFFFFFFFF`, just below +0.0.
+- Before 5.4, it could hold a NaN whose sign bit is clear above +∞, as `02` + its bits with the sign bit set.
+- When the schema-less API writes a document into a typed collection, up to 5.4.1, it adds to the format 1 indexes a key without the primary key at the end.
 
 *Full-text indexes* are B+trees with other keys (§5.4).
 
@@ -816,10 +826,10 @@ A full-text index is a B+tree (§5.1.1) with two kinds of key. Numbers inside a 
 
 ```
 Posting:  [10][term, UTF-8][00][DocumentLocation (6)][u16 occurrences][u32 length]
-Totals:   [20][u64 documents][u64 terms]
+Totals:   [20][u64 documents][u64 length]
 ```
 
-There is a posting for each term of each document. `occurrences` is how many times the term is in the text, `length` how many terms the text has. The single totals key gives the number of documents and of terms in the index.
+There is a posting for each term of each document. `occurrences` is how many times the term is in the text, `length` how many terms the text has. The single totals key gives the number of documents with at least one term, and the sum of their `length`.
 
 **Terms.** The text is normalized to Unicode form NFD, non-spacing marks (category Mn) are removed, and letters are converted to lower case (invariant culture). Every maximal run of letters (categories L*) and decimal digits (Nd) is a term, cut to 32 bytes of UTF-8 without splitting a character. Characters above U+FFFF always separate terms. `La CITTÀ` gives `la` and `citta`.
 
@@ -1306,7 +1316,9 @@ See `C-BSON.md`, Section "Hex Dump Examples" for detailed wire format examples.
 6. Read the collection records from page 1, and check their required features (§3.8).
 7. For each collection, go through the primary index (§5.1.4). For each entry, read the document at its location (§3.4, §3.5) and decode it (`C-BSON.md`).
 
-**Sample files.** `tests/format-fixtures/v1` has a database for each part of this document, with the expected content in JSON. A reader that reproduces every `expected.json` implements the format. `tests/BLite.Tests/FormatSpec/SpecReader.cs` is such a reader. It uses no BLite code, and the test suite runs it on the sample files and on files the engine has just written: if the format and this document diverge, the tests fail.
+**Sample files.** `tests/format-fixtures/v1` has a database for each part of this document, with the expected content in JSON. `tests/BLite.Tests/FormatSpec/SpecReader.cs` is a reader that reproduces every `expected.json`. It uses no BLite code, and the test suite runs it on the sample files and on files the engine has just written, so that a change of the format shows up as a failing test.
+
+The sample files do not cover everything. Not in them: key format 0 and the exceptions of §5.1.3; typed indexes on `float`, `DateTimeOffset`, `byte[]`, several properties, or a type keyed as text; the vector source and retention policy sections of a collection record; an `Abort` record; PBKDF2 with the server layout. In them, but not compared by the tests: the fields of the schema pages, the levels and links of a vector index, and the expiry time of a key.
 
 ---
 

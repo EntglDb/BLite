@@ -90,6 +90,17 @@ public sealed class FormatSpecTests : IDisposable
             }
     }
 
+    /// <summary>A whole record that does not decrypt ends the log; what comes before it is valid.</summary>
+    [Fact]
+    public void Damaged_encrypted_record_ends_the_log()
+    {
+        CopyDirectory(Path.Combine(FixtureRoot(), "encrypted-wal"), _dir);
+        var path = Path.Combine(_dir, "data.wal");
+        var log = File.ReadAllBytes(path)[..^7]; // without the envelope cut short that ends the sample
+        File.WriteAllBytes(path, [.. log, 17, 0, 0, 0, .. new byte[12 + 17 + 16]]);
+        Check(_dir);
+    }
+
     /// <summary>The cases must keep covering what they were made for.</summary>
     [Fact]
     public void Committed_files_contain_the_structures_they_document()

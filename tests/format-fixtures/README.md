@@ -16,6 +16,7 @@ Sample BLite databases with their expected content, for anyone writing a reader 
 | `timeseries`          | Time series pages                                                               |
 | `keyvalue`            | Key-value pages                                                                 |
 | `wal`                 | Committed data only in the log, an uncommitted transaction, a torn record       |
+| `page-16k`            | 16 KB pages, the default size; the other cases have 8 KB pages                  |
 | `encrypted`           | Encryption with a passphrase                                                    |
 | `encrypted-wal`       | An encrypted log with committed data                                            |
 | `multifile`           | The server layout                                                               |
@@ -23,7 +24,7 @@ Sample BLite databases with their expected content, for anyone writing a reader 
 
 Only the two `wal` cases have data in the log. In the others, `data.wal` is empty.
 
-`v1/index-keys.json` lists values and the bytes of their index keys. They were computed from the specification with a separate script, not with BLite.
+`v1/index-keys.json` lists values and the bytes of their index keys. They were computed from the specification with a separate script, not with BLite; the script is not in the repository.
 
 ## expected.json
 
