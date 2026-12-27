@@ -892,10 +892,7 @@ public static class ExpressionAnalyzer
         else if (expression.Body is NewExpression newExpr)
         {
             // Compound key via anonymous type: p => new { p.City, p.Address.Country }
-            return newExpr.Arguments
-                .OfType<MemberExpression>()
-                .Select(ExtractFullPath)
-                .ToArray();
+            return ExtractPropertyPaths(newExpr);
         }
         else if (expression.Body is UnaryExpression { NodeType: ExpressionType.Convert } unaryExpr)
         {
@@ -908,10 +905,7 @@ public static class ExpressionAnalyzer
             else if (unaryExpr.Operand is NewExpression innerNew)
             {
                  // Wrapped anonymous type: p => (object)new { p.City, p.Age }
-                 return innerNew.Arguments
-                    .OfType<MemberExpression>()
-                    .Select(ExtractFullPath)
-                    .ToArray();
+                 return ExtractPropertyPaths(innerNew);
             }
         }
 
@@ -919,6 +913,12 @@ public static class ExpressionAnalyzer
             "Expression must be a property accessor (p => p.Property) or anonymous type (p => new { p.Prop1, p.Prop2 })",
             nameof(expression));
     }
+
+    // Only the paths are stored, so anything else in the key would be lost when the index is loaded.
+    private static string[] ExtractPropertyPaths(NewExpression expression)
+        => expression.Arguments.Select(argument => argument is MemberExpression member
+            ? ExtractFullPath(member)
+            : throw new ArgumentException($"A compound key can only contain properties, not '{argument}'.", nameof(expression))).ToArray();
 
     /// <summary>
     /// Extracts full dot-notation path from a MemberExpression chain.

@@ -11,7 +11,7 @@ namespace BLite.Core.Indexing;
 /// </summary>
 internal enum TypedKeyKind : byte
 {
-    /// <summary>The key cannot be derived from the stored document (a compound key, a value converter, a renamed field).</summary>
+    /// <summary>The key cannot be derived from the stored document (a value converter, a renamed field).</summary>
     Unknown = 0,
     String = 1,
     Int32 = 2,
@@ -34,7 +34,10 @@ internal enum TypedKeyKind : byte
     UInt64Text = 12,
     TimeSpan = 13,
     DateOnly = 14,
-    TimeOnly = 15
+    TimeOnly = 15,
+
+    /// <summary>The values of several properties, see <see cref="TypedIndexKey.OfValues"/>.</summary>
+    Compound = 16
 }
 
 /// <summary>
@@ -160,6 +163,39 @@ internal static class TypedIndexKey
         TypedKeyKind.Int32Text or TypedKeyKind.UInt64Text => new IndexKey(0.ToString()),
         _ => null
     };
+
+    /// <summary>
+    /// The key of the values of a compound index. Each value is <c>02</c> if null, otherwise
+    /// <c>03</c>, its own key with every <c>00</c> written as <c>00 FF</c>, and <c>00 01</c>. So no
+    /// key is the beginning of another, and the keys sort by the first value, then by the second.
+    /// </summary>
+    public static IndexKey OfValues(IndexKey?[] keys)
+    {
+        var length = 0;
+        foreach (var key in keys)
+        {
+            length++;
+            if (key is not { } value) continue;
+            length += value.Data.Length + 2;
+            foreach (var b in value.Data) if (b == 0) length++;
+        }
+
+        var bytes = new byte[length];
+        var at = 0;
+        foreach (var key in keys)
+        {
+            bytes[at++] = key == null ? (byte)2 : (byte)3;
+            if (key is not { } value) continue;
+            foreach (var b in value.Data)
+            {
+                bytes[at++] = b;
+                if (b == 0) bytes[at++] = 0xFF;
+            }
+            bytes[at++] = 0;
+            bytes[at++] = 1;
+        }
+        return IndexKey.FromOwnedArray(bytes);
+    }
 
     /// <summary>[user key][document id]: documents that share a value have entries of their own.</summary>
     public static IndexKey Compose(IndexKey userKey, IndexKey documentIdKey)

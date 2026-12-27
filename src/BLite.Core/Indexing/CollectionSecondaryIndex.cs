@@ -308,7 +308,7 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     /// materializes a new array, so reference equality would rewrite the vector index on
     /// every update.
     /// </summary>
-    private static bool KeysEqual(object? oldKey, object? newKey)
+    private bool KeysEqual(object? oldKey, object? newKey)
     {
         if (oldKey is float[] oldVector && newKey is float[] newVector)
             return oldVector.AsSpan().SequenceEqual(newVector);
@@ -325,6 +325,9 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
                 if (!oldEnum.Current.AsSpan().SequenceEqual(newEnum.Current)) return false;
             }
         }
+
+        if (oldKey is object?[] && newKey is object?[])
+            return ConvertToIndexKey(oldKey).Data.SequenceEqual(ConvertToIndexKey(newKey).Data);
 
         return Equals(oldKey, newKey);
     }
@@ -732,6 +735,9 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     /// </summary>
     private IndexKey ConvertToIndexKey(object value)
     {
+        if (IsCompound && value is not (IndexKey or DBNull))
+            return ConvertToCompoundKey(value);
+
         // A decimal-keyed index only holds decimal keys: bounds given as int/long/double/float
         // (e.g. from a converted predicate) must be encoded the same way to be comparable.
         if (IsDecimalKeyed)
@@ -745,6 +751,11 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
             }
         }
 
+        return ConvertValue(value);
+    }
+
+    private static IndexKey ConvertValue(object value)
+    {
         return value switch
         {
             // Pre-encoded IndexKey (passed from generated filter code via IndexPlanBuilder/IndexQueryPlan)
@@ -781,6 +792,42 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     // releases that keyed decimals as (double)value are rebuilt on open (NeedsKeyFormatMigration).
 
     private bool? _isDecimalKeyed;
+
+    /// <summary>Whether the keys of this B-tree index hold the values of several properties.</summary>
+    internal bool IsCompound => _btreeIndex != null && _definition.PropertyPaths.Length > 1;
+
+    /// <summary>
+    /// The key of the values of a compound index: the array its selector returns or, as the bound of
+    /// a query, also a tuple or an anonymous type with a value per property, in the same order.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2075",
+        Justification = "Only for an anonymous type given as a bound. If its properties were trimmed, their number does not match and the call throws.")]
+    private IndexKey ConvertToCompoundKey(object value)
+    {
+        object?[] values = value switch
+        {
+            object?[] array => array,
+            System.Runtime.CompilerServices.ITuple tuple => Enumerable.Range(0, tuple.Length).Select(i => tuple[i]).ToArray(),
+            _ when Attribute.IsDefined(value.GetType(), typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))
+                => value.GetType().GetProperties().Select(p => p.GetValue(value)).ToArray(),
+            _ => Array.Empty<object?>()
+        };
+        if (values.Length != _definition.PropertyPaths.Length)
+            throw new ArgumentException(
+                $"A key of index '{_definition.Name}' needs a value for each of [{string.Join(", ", _definition.PropertyPaths)}].", nameof(value));
+
+        return TypedIndexKey.OfValues(Array.ConvertAll(values, v => v == null ? (IndexKey?)null : v switch
+        {
+            // Without a key encoding of their own: the text must not depend on the culture, which
+            // changes even the minus sign.
+            sbyte or short => new IndexKey(((IFormattable)v).ToString(null, System.Globalization.CultureInfo.InvariantCulture)),
+#if NET6_0_OR_GREATER
+            DateOnly date => new IndexKey(date.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
+            TimeOnly time => new IndexKey(time.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
+#endif
+            _ => ConvertValue(v)
+        }));
+    }
 
     private bool IsDecimalKeyed => _isDecimalKeyed ??= SingleKeyType() == typeof(decimal);
 
@@ -869,12 +916,15 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     /// float-keyed B-tree index holds a key of -0.0 written before -0.0 and +0.0 shared a key, or
     /// a key of a NaN with the sign bit clear written before every NaN took the key of <see cref="double.NaN"/>;
     /// or when a <see cref="DynamicCollection"/> wrote this B-tree index with its own keys, which have no
-    /// document id (#362), or the property has changed type since the index was written.
+    /// document id (#362), or the property has changed type since the index was written;
+    /// or when this is a compound index of 5.4 or earlier. Its keys were the text of an anonymous type and,
+    /// once the index had been loaded from the file, the same text for every document.
     /// </summary>
     internal bool NeedsKeyFormatMigration =>
         (_btreeIndex != null && KeyFormat == IndexMetadata.DynamicKeyFormat)
         || (_btreeIndex != null && KeyFormat >= IndexMetadata.CheckedTypedKeyFormat && KeyFormat != TargetKeyFormat) ||
         (_btreeIndex != null && KeyFormat < IndexMetadata.CurrentKeyFormat && IsDecimalKeyed)
+        || (IsCompound && KeyFormat != TargetKeyFormat)
         || HoldsLegacyDoubleKey()
         || (_fullTextIndex != null && (KeyFormat != FullTextIndex.FormatVersion || _fullTextIndex.HasForeignKeys()));
 
@@ -895,7 +945,8 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026",
         Justification = "The collection that owns this index requires unreferenced code and reads the same schema when it opens.")]
     private TypedKeyKind DetermineKeyKind()
-        => SingleKeyType() is { } type && IsFieldPath(_mapper.GetSchema(), _definition.PropertyPaths[0])
+        => IsCompound ? TypedKeyKind.Compound
+            : SingleKeyType() is { } type && IsFieldPath(_mapper.GetSchema(), _definition.PropertyPaths[0])
             ? TypedIndexKey.KindOf(type)
             : TypedKeyKind.Unknown;
 

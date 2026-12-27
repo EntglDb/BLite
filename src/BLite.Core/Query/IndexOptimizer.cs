@@ -739,7 +739,8 @@ internal static class IndexOptimizer
 
     private static bool Matches(CollectionIndexInfo index, string propertyName)
     {
-        if (index.PropertyPaths == null || index.PropertyPaths.Length == 0) return false;
+        // The keys of a compound index are made of all its values: one alone does not find them.
+        if (index.PropertyPaths is not { Length: 1 }) return false;
         var indexPath = index.PropertyPaths[0];
         if (indexPath.Equals(propertyName, StringComparison.OrdinalIgnoreCase)) return true;
 
