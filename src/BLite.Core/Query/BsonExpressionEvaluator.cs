@@ -924,6 +924,7 @@ internal static class BsonExpressionEvaluator
         ushort fieldId_ = 0;
         var hasFieldId = keyMap != null && keyMap.TryGetValue(propertyName, out fieldId_);
         var capturedId = hasFieldId ? fieldId_ : (ushort)0;
+        targetValue = WidenSmallInteger(targetValue);
 
         return reader =>
         {
@@ -955,6 +956,17 @@ internal static class BsonExpressionEvaluator
             return NullMatches(targetValue, op);
         };
     }
+
+    /// <summary>
+    /// Gives a byte, sbyte, short, ushort or uint the type its properties are stored as: int, or
+    /// long for uint. Any other value is returned as it is; a ulong has a comparison of its own.
+    /// </summary>
+    private static object? WidenSmallInteger(object? value) => value switch
+    {
+        byte or sbyte or short or ushort => Convert.ToInt32(value),
+        uint u => (long)u,
+        _ => value
+    };
 
     /// <summary>
     /// Result of comparing a null (or absent) field with <paramref name="target"/>, following C#'s
@@ -1091,6 +1103,21 @@ internal static class BsonExpressionEvaluator
                     ExpressionType.GreaterThanOrEqual => val >= targetLong,
                     ExpressionType.LessThan => val < targetLong,
                     ExpressionType.LessThanOrEqual => val <= targetLong,
+                    _ => false
+                };
+            }
+            // ulong properties are stored bit for bit as Int64
+            if (target is ulong targetUnsigned)
+            {
+                var valU = unchecked((ulong)val);
+                return op switch
+                {
+                    ExpressionType.Equal => valU == targetUnsigned,
+                    ExpressionType.NotEqual => valU != targetUnsigned,
+                    ExpressionType.GreaterThan => valU > targetUnsigned,
+                    ExpressionType.GreaterThanOrEqual => valU >= targetUnsigned,
+                    ExpressionType.LessThan => valU < targetUnsigned,
+                    ExpressionType.LessThanOrEqual => valU <= targetUnsigned,
                     _ => false
                 };
             }
@@ -1342,6 +1369,10 @@ internal static class BsonExpressionEvaluator
             if (typeof(TResult) == typeof(long)) return (TResult)(object)(long)val;
             if (typeof(TResult) == typeof(double)) return (TResult)(object)(double)val;
             if (typeof(TResult) == typeof(decimal)) return (TResult)(object)(decimal)val;
+            if (typeof(TResult) == typeof(byte)) return (TResult)(object)(byte)val;
+            if (typeof(TResult) == typeof(sbyte)) return (TResult)(object)(sbyte)val;
+            if (typeof(TResult) == typeof(short)) return (TResult)(object)(short)val;
+            if (typeof(TResult) == typeof(ushort)) return (TResult)(object)(ushort)val;
             return default;
         }
         if (type == BsonType.Int64)
@@ -1349,6 +1380,8 @@ internal static class BsonExpressionEvaluator
             var val = reader.ReadInt64();
             if (typeof(TResult) == typeof(long)) return (TResult)(object)val;
             if (typeof(TResult) == typeof(int)) return (TResult)(object)(int)val;
+            if (typeof(TResult) == typeof(uint)) return (TResult)(object)(uint)val;
+            if (typeof(TResult) == typeof(ulong)) return (TResult)(object)(ulong)val;
             if (typeof(TResult) == typeof(double)) return (TResult)(object)(double)val;
             if (typeof(TResult) == typeof(decimal)) return (TResult)(object)(decimal)val;
             return default;
