@@ -196,6 +196,40 @@ exports.tests = {
         assert.equal(await grid.value(row.id, 'address.nothing.there'), null);
     },
 
+    async 'finds similar documents from a cell'({ databases, grids }) {
+        const database = databases.get(file);
+        await database.request('createCollection', { collection: 'notes' });
+        for (const [text, vector] of [['a', '[1.0, 0.1, 0.1]'], ['b', '[0.1, 1.5, 0.1]'], ['c', '[0.9, 0.2, 0.1]']])
+            await database.request('insert', { collection: 'notes', json: `{"text": "${text}", "vector": ${vector}}` });
+        await database.request('createIndex', { collection: 'notes', field: 'vector', type: 'Vector', dimensions: 3, metric: 'Cosine' });
+        const { rows } = await database.request('query', { collection: 'notes', filter: '{"text": "a"}', skip: 0, take: 1 });
+
+        grids.open(database, 'notes');
+        const grid = [...grids.grids.values()].find(item => item.collection === 'notes');
+        await waitFor('the page', () => grid.state.widths && !grid.running);
+        const filter = `vector similar to "${rows[0].id}"`;
+        let result;
+        const { query } = grid;
+        grid.query = async function (request, params) {
+            await query.call(this, request, params);
+            if (this.state.filter === filter) result = await database.request('query', { collection: 'notes', ...params, take: 10 });
+        };
+        // The page may not listen yet.
+        await waitFor('the search', () => {
+            if (grid.state.filter !== filter) grids.command('findSimilar', { panel: grid.id, id: rows[0].id, field: 'vector' });
+            return result;
+        });
+        assert.deepEqual(result.rows.map(row => row.cells.text.text), ['a', 'c', 'b']);
+    },
+
+    async 'generates a class'({ databases, commands }) {
+        await commands.generateClass(collection(databases.get(file), 'people'));
+        const { document } = vscode.window.activeTextEditor;
+        assert.ok(document.isUntitled);
+        assert.match(document.getText(), /public class Person\r?\n\{/);
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+    },
+
     async 'backs up and compacts a database'({ databases, commands }) {
         const database = databases.get(file);
         const node = { kind: 'database', database };

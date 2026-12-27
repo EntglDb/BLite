@@ -47,7 +47,7 @@ export type ToWebview =
     | { type: 'filterBy'; condition: string }
     | { type: 'hidden'; hidden: string[] }
     | { type: 'column'; command: ColumnCommand; field: string }
-    | { type: 'command'; command: 'openDocument' | 'editCell' | 'setNull' | 'setValue' | 'copyValue' | 'copyDocuments' | 'duplicate' | 'delete' | 'filterEqual' | 'filterNotEqual'; id: string; field: string };
+    | { type: 'command'; command: 'openDocument' | 'editCell' | 'setNull' | 'setValue' | 'copyValue' | 'copyDocuments' | 'duplicate' | 'delete' | 'filterEqual' | 'filterNotEqual' | 'findSimilar'; id: string; field: string };
 
 export type FromWebview =
     | { type: 'ready' }

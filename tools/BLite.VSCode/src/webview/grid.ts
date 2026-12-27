@@ -1,7 +1,7 @@
 import type { ColumnCommand, FromWebview, GridState, Query, Target, ToWebview } from '../messages';
 import type { Cell, FieldInfo, QueryResult, Row } from '../protocol';
 import { arrange, collapse, move, parentOf } from './columns.js';
-import { addCondition, complete, Completion, FilterError, formatCondition, toBlql } from './filter.js';
+import { addCondition, complete, Completion, FilterError, formatCondition, formatSimilar, toBlql } from './filter.js';
 
 declare function acquireVsCodeApi(): { postMessage(message: FromWebview): void; setState(state: GridState): void };
 const vscode = acquireVsCodeApi();
@@ -258,7 +258,8 @@ function renderCell(element: HTMLTableCellElement, row: Row, name: string): void
     element.title = cell ? cell.text : 'This document does not have the field';
     element.dataset.vscodeContext = JSON.stringify({
         webviewSection: 'cell', panel: document.body.dataset.panel, id: row.id, field: name, writable, settable: name !== '_id',
-        editable: isEditable(row, name), nullable: name !== '_id' && cell?.type !== 'null', filterable: filterableTypes.has(cell?.type ?? ''),
+        editable: isEditable(row, name), nullable: name !== '_id' && cell?.type !== 'null',
+        similar: cell?.type === 'array' && fields.some(field => field.name === name && field.hasVectorIndex), filterable: filterableTypes.has(cell?.type ?? ''),
         preventDefaultContextMenuItems: true,
     });
 }
@@ -847,6 +848,16 @@ function turnPage(direction: number): void {
     load();
 }
 
+function showFields(next: FieldInfo[]): void {
+    const similar = (list: FieldInfo[]) => list.filter(field => field.hasVectorIndex).map(field => field.name).join('\n');
+    const isChanged = similar(next) !== similar(fields);
+    fields = next;
+    // The menus of the cells depend on it.
+    if (!isChanged || editor) return;
+    for (const [index, line] of [...body.rows].entries())
+        columns.forEach((name, column) => renderCell(line.cells[column + 1], rows[index], name));
+}
+
 function setWritable(value: boolean): void {
     if (writable === value && newButton.hidden === !value) return;
     writable = value;
@@ -869,6 +880,11 @@ function runCommand({ command, id, field }: Extract<ToWebview, { type: 'command'
         case 'copyDocuments': vscode.postMessage({ type: 'copyDocuments', ids: targets(id) }); break;
         case 'duplicate': vscode.postMessage({ type: 'duplicate', id }); break;
         case 'delete': vscode.postMessage({ type: 'delete', target: changeTarget(id) }); break;
+        case 'findSimilar':
+            // The nearest first, which a sort would hide.
+            state.sort = undefined;
+            applyFilter(formatSimilar(field, id));
+            break;
         case 'filterEqual': vscode.postMessage({ type: 'filterBy', id, field, equal: true }); break;
         case 'filterNotEqual': vscode.postMessage({ type: 'filterBy', id, field, equal: false }); break;
     }
@@ -888,7 +904,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
             load();
             break;
         case 'fields':
-            fields = data.fields;
+            showFields(data.fields);
             break;
         case 'result':
             if (data.request === request) showResult(data.result);

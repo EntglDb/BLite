@@ -180,6 +180,11 @@
         "category": "BLite"
       },
       {
+        "command": "blite.generateClass",
+        "title": "Generate C# Class",
+        "category": "BLite"
+      },
+      {
         "command": "blite.truncateCollection",
         "title": "Delete All Documents...",
         "category": "BLite"
@@ -244,6 +249,11 @@
       {
         "command": "blite.grid.filterNotEqual",
         "title": "Exclude This Value",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.findSimilar",
+        "title": "Find Similar Documents",
         "category": "BLite"
       },
       {
@@ -478,6 +488,14 @@
         {
           "command": "blite.grid.redo",
           "when": "activeWebviewPanelId == 'blite.grid'"
+        },
+        {
+          "command": "blite.grid.findSimilar",
+          "when": "false"
+        },
+        {
+          "command": "blite.generateClass",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -594,6 +612,11 @@
           "group": "3_data@2"
         },
         {
+          "command": "blite.generateClass",
+          "when": "view == blite.databases && viewItem =~ /^collection\\b/",
+          "group": "3_data@3"
+        },
+        {
           "command": "blite.truncateCollection",
           "when": "view == blite.databases && viewItem == collection.writable",
           "group": "9_delete@1"
@@ -666,6 +689,11 @@
           "command": "blite.grid.filterNotEqual",
           "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && filterable",
           "group": "2_filter@2"
+        },
+        {
+          "command": "blite.grid.findSimilar",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && similar",
+          "group": "2_filter@3"
         },
         {
           "command": "blite.grid.copyValue",

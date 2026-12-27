@@ -189,7 +189,7 @@ public static partial class Operations
                 if (await collection.FindByIdAsync(DocumentKey.Parse(key), ct) is { } document) yield return document;
             yield break;
         }
-        await foreach (var document in (await BuildQueryAsync(collection, filter, null, ct)).AsAsyncEnumerable(ct)) yield return document;
+        await foreach (var document in (await BuildQueryAsync(collection, filter, null, ct)).ReadAsync(ct: ct)) yield return document;
     }
 
     private static async Task<BsonDocument> UpdateAsync(DynamicCollection collection, UndoLog undo, BsonDocument stored, BsonDocument document, CancellationToken ct)

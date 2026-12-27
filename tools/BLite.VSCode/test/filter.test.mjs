@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addCondition, complete, FilterError, formatCondition, toBlql } from '../out/webview/filter.js';
+import { addCondition, complete, FilterError, formatCondition, formatSimilar, toBlql } from '../out/webview/filter.js';
 
 const json = filter => JSON.parse(toBlql(filter));
 
@@ -23,6 +23,17 @@ test('translates conditions to BLQL', () => {
     assert.deepEqual(json('email is not null'), { email: { $exists: true } });
     assert.deepEqual(json('email exists'), { email: { $exists: true } });
     assert.deepEqual(json('`order` = 1'), { order: 1 });
+});
+
+test('translates searches', () => {
+    assert.deepEqual(json('name search "ada lovelace"'), { name: { $search: 'ada lovelace' } });
+    assert.deepEqual(json('at near (41.9, -12.5) within 10 km and n = 1'), { $and: [{ at: { $geoNear: { $center: [-12.5, 41.9], $maxDistance: 10 } } }, { n: 1 }] });
+    assert.deepEqual(json('at near (41, 12) within 500m'), { at: { $geoNear: { $center: [12, 41], $maxDistance: 0.5 } } });
+    assert.deepEqual(json('at near (41, 12) within 1.5 KM'), { at: { $geoNear: { $center: [12, 41], $maxDistance: 1.5 } } });
+    assert.deepEqual(json('v similar to "oid:1" top 5'), { v: { $similarTo: { $document: 'oid:1', $k: 5 } } });
+    assert.deepEqual(json(formatSimilar('a.v', 'string:a "b"')), { 'a.v': { $similarTo: { $document: 'string:a "b"' } } });
+    for (const [filter, position] of [['at near 41', 8], ['at near (41 12) within 1 km', 12], ['at near (41, 12)', 16], ['at near (41, 12) within 5 miles', 26], ['v similar "x"', 10], ['v similar to "x" top y', 21]])
+        assert.throws(() => toBlql(filter), error => error instanceof FilterError && error.position === position, filter);
 });
 
 test('combines conditions with the usual precedence', () => {
@@ -59,6 +70,11 @@ test('completes fields, operators and joining words', () => {
     assert.ok(at('address.city ').includes('contains'));
     assert.ok(at('age ').includes('>=') && !at('age ').includes('contains'));
     assert.deepEqual(at('name con'), ['contains']);
+    const searchable = [{ name: 'text', type: 'string', hasTextIndex: true }, { name: 'at', type: 'array', vectorLength: 2 }];
+    assert.equal(complete('text ', 5, searchable).suggestions[0], 'search');
+    assert.equal(complete('at ', 3, searchable).suggestions[0], 'near (');
+    assert.equal(complete('at near (4', 10, searchable), undefined);
+    assert.ok(!at('name ').includes('search'));
     assert.deepEqual(at('active = '), ['true', 'false']);
     assert.deepEqual(at('age > 3 '), ['and', 'or']);
     assert.deepEqual(at('age > 3 and n'), ['name']);

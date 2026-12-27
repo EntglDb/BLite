@@ -50,13 +50,14 @@ export function activate(context: vscode.ExtensionContext) {
         register('newDocument', (node: Extract<Node, { kind: 'collection' }>) => commands.newDocument(node.database, node.collection.name)),
         register('import', node => commands.import(node)),
         register('export', node => commands.export(node)),
+        register('generateClass', node => commands.generateClass(node)),
         register('createIndex', node => commands.createIndex(node)),
         register('dropIndex', node => commands.dropIndex(node)),
         register('openKey', (node: Extract<Node, { kind: 'key' }>) => documents.openKeyValue(node.database, node.key)),
         register('deleteKey', node => commands.deleteKey(node)),
         register('showLog', () => log.show()),
 
-        ...(['openDocument', 'editCell', 'setNull', 'setValue', 'filterEqual', 'filterNotEqual', 'copyValue', 'copyDocuments', 'duplicate', 'delete'] as const)
+        ...(['openDocument', 'editCell', 'setNull', 'setValue', 'filterEqual', 'filterNotEqual', 'findSimilar', 'copyValue', 'copyDocuments', 'duplicate', 'delete'] as const)
             .map(name => register(`grid.${name}`, cell => grids.command(name, cell))),
         ...(['hide', 'expand', 'collapse', 'moveLeft', 'moveRight', 'reset'] as const)
             .map(name => register(`column.${name}`, column => grids.columnCommand(name, column))),

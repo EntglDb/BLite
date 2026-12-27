@@ -36,6 +36,9 @@ const textOperators: Record<string, (text: string) => string> = {
     matches: pattern => pattern,
 };
 
+/** Searches with an index or a distance; each works on some fields only. */
+const searches = ['search', 'near', 'similar'];
+
 export const operators = ['=', '!=', '>', '>=', '<', '<=', 'contains', 'startsWith', 'endsWith', 'matches', 'in (', 'is null', 'is not null', 'exists'];
 
 /** Translates a filter to BLQL; an empty one to an empty string. */
@@ -47,9 +50,18 @@ export function toBlql(filter: string): string {
 
 /** Writes a condition that a field has a value, given as JSON, for "Filter by This Value". */
 export function formatCondition(field: string, json: string, equal: boolean): string {
-    const name = /^[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(field) && !isKeyword(field) ? field : `\`${field}\``;
+    const name = quoteName(field);
     if (json === 'null') return `${name} is ${equal ? '' : 'not '}null`;
     return `${name} ${equal ? '=' : '!='} ${json}`;
+}
+
+/** Writes a condition that finds the documents whose vector is nearest to that of the given one. */
+export function formatSimilar(field: string, id: string): string {
+    return `${quoteName(field)} similar to ${JSON.stringify(id)}`;
+}
+
+function quoteName(field: string): string {
+    return /^[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(field) && !isKeyword(field) ? field : `\`${field}\``;
 }
 
 /** Adds a condition to a filter in either language. */
@@ -67,8 +79,15 @@ export interface Completion {
     suggestions: string[];
 }
 
+export interface CompletionField {
+    name: string;
+    type: string;
+    vectorLength?: number;
+    hasTextIndex?: boolean;
+}
+
 /** What can come at the cursor: a field, an operator, or a word that joins two conditions. */
-export function complete(filter: string, cursor: number, fields: { name: string; type: string }[]): Completion | undefined {
+export function complete(filter: string, cursor: number, fields: CompletionField[]): Completion | undefined {
     if (filter.trimStart().startsWith('{')) return undefined;
     let tokens: Token[];
     try {
@@ -93,8 +112,13 @@ export function complete(filter: string, cursor: number, fields: { name: string;
     } else if (word === 'not') {
         candidates = ['null'];
     } else if (isFieldPosition(tokens)) {
-        const type = fields.find(field => field.name === previous.text.toLowerCase())?.type;
-        candidates = operators.filter(operator => type === undefined || type === 'string' || !(operator.toLowerCase() in textOperators));
+        const field = fields.find(field => field.name === previous.text.toLowerCase());
+        const isText = field === undefined || field.type === 'string';
+        candidates = [
+            ...(field?.hasTextIndex ? ['search'] : []),
+            ...(field?.vectorLength === 2 ? ['near ('] : []),
+            ...operators.filter(operator => isText || !(operator.toLowerCase() in textOperators)),
+        ];
     } else if (previous.kind === 'symbol' && previous.text in comparisons) {
         const type = fields.find(field => field.name === before?.text.toLowerCase())?.type;
         candidates = type === 'bool' ? ['true', 'false'] : [];
@@ -111,7 +135,7 @@ export function complete(filter: string, cursor: number, fields: { name: string;
 
 function isInsideList(tokens: Token[]): boolean {
     const open = tokens.findLastIndex(token => token.kind === 'symbol' && (token.text === '(' || token.text === ')'));
-    return open > 0 && tokens[open].text === '(' && tokens[open - 1].kind === 'word' && tokens[open - 1].text.toLowerCase() === 'in';
+    return open > 0 && tokens[open].text === '(' && tokens[open - 1].kind === 'word' && ['in', 'near'].includes(tokens[open - 1].text.toLowerCase());
 }
 
 /** Whether the last token is the field that starts a condition. */
@@ -125,7 +149,7 @@ function isFieldPosition(tokens: Token[]): boolean {
 }
 
 function isKeyword(word: string): boolean {
-    return ['and', 'or', 'not', 'in', 'is', 'exists', 'null', 'true', 'false'].includes(word.toLowerCase()) || word.toLowerCase() in textOperators;
+    return ['and', 'or', 'not', 'in', 'is', 'exists', 'null', 'true', 'false'].includes(word.toLowerCase()) || word.toLowerCase() in textOperators || searches.includes(word.toLowerCase());
 }
 
 function tokenize(text: string): Token[] {
@@ -213,6 +237,9 @@ class Parser {
             return { [field.text]: operator.text === '=' || operator.text === '==' ? value : { [comparisons[operator.text]]: value } };
         }
         if (word in textOperators) return { [field.text]: { $regex: textOperators[word](this.text()) } };
+        if (word === 'search') return { [field.text]: { $search: this.text() } };
+        if (word === 'near') return { [field.text]: { $geoNear: this.near() } };
+        if (word === 'similar') return { [field.text]: { $similarTo: this.similar() } };
         if (word === 'exists') return { [field.text]: { $exists: true } };
         if (word === 'in') return { [field.text]: { $in: this.list() } };
         if (word === 'not' && this.takeWord('in')) return { [field.text]: { $nin: this.list() } };
@@ -224,6 +251,36 @@ class Parser {
         }
         this.index--;
         throw this.unexpected('an operator such as = or contains');
+    }
+
+    /** `(41.9, 12.5) within 10 km`: the latitude first, as BLite stores and shows points. */
+    private near(): Json {
+        if (!this.takeSymbol('(')) throw this.unexpected('“(” and a latitude');
+        const latitude = this.number('a latitude');
+        if (!this.takeSymbol(',')) throw this.unexpected('“,” and a longitude');
+        const longitude = this.number('a longitude');
+        if (!this.takeSymbol(')')) throw this.unexpected('“)”');
+        if (!this.takeWord('within')) throw this.unexpected('“within” and a distance, such as within 10 km');
+        // Also without a space: 10km.
+        const [, amount, unit] = /^(\d+(?:\.\d+)?)(km|m)$/i.exec(this.current.text) ?? [];
+        if (amount !== undefined) this.index++;
+        const distance = amount === undefined ? this.number('a distance') : new RawNumber(amount);
+        const isMeters = unit !== undefined ? unit.toLowerCase() === 'm' : this.takeWord('m');
+        if (unit === undefined && !isMeters && !this.takeWord('km')) throw this.unexpected('“km” or “m”');
+        // BLQL writes points as GeoJSON does, the longitude first.
+        return { $center: [longitude, latitude], $maxDistance: isMeters ? Number(distance.text) / 1000 : distance };
+    }
+
+    /** `to "oid:65f0…"`, the id as the grid identifies the document, and optionally `top 20`. */
+    private similar(): Json {
+        if (!this.takeWord('to')) throw this.unexpected('“to”');
+        const document = this.text();
+        return this.takeWord('top') ? { $document: document, $k: this.number('how many to find') } : { $document: document };
+    }
+
+    private number(expected: string): RawNumber {
+        if (this.current.kind !== 'number') throw this.unexpected(expected);
+        return new RawNumber(this.tokens[this.index++].text);
     }
 
     private list(): Json[] {

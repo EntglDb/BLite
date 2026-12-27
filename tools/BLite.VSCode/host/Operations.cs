@@ -118,9 +118,26 @@ public static partial class Operations
     /// <summary>The fields of the first documents, to complete names and to start a new document.</summary>
     public static async Task<IReadOnlyList<FieldInfo>> GetFieldsAsync(BLiteEngine engine, string collectionName, CancellationToken ct)
     {
-        var fields = await SampleFieldsAsync(Open(engine, collectionName), ct);
+        var collection = Open(engine, collectionName);
+        var fields = await SampleFieldsAsync(collection, ct);
         return fields.Select(f => new FieldInfo(
-            f.Key, BsonJson.TypeName(f.Value.Value.Type), Shorten(BsonJson.ToJson(f.Value.Value), out _), VectorLength(f.Value.Value))).ToList();
+            f.Key, BsonJson.TypeName(f.Value.Value.Type), Shorten(BsonJson.ToJson(f.Value.Value), out _), VectorLength(f.Value.Value),
+            FindIndex(collection, f.Key, IndexType.FullText) != null, FindIndex(collection, f.Key, IndexType.Vector) != null)).ToList();
+    }
+
+    /// <summary>C# classes for the documents of a collection, from the first of them.</summary>
+    public static async Task<string> WriteClassAsync(BLiteEngine engine, string collectionName, CancellationToken ct)
+    {
+        const int sampleSize = 1000;
+        var collection = Open(engine, collectionName);
+        var documents = new List<BsonDocument>();
+        await foreach (var document in collection.FindAllAsync(ct))
+        {
+            documents.Add(document);
+            if (documents.Count == sampleSize) break;
+        }
+        BsonIdType? idType = documents.Count > 0 && documents[0].TryGetId(out var id) ? id.Type : null;
+        return ClassWriter.Write(collectionName, idType, documents);
     }
 
     private static int? VectorLength(BsonValue value)
@@ -168,7 +185,7 @@ public static partial class Operations
         var rows = new List<Row>();
         var hasMore = false;
         // One more than the page, to know whether there is a next one without counting.
-        await foreach (var document in query.Skip(skip).Take(take + 1).AsAsyncEnumerable(ct))
+        await foreach (var document in query.ReadAsync(skip, take + 1, ct))
         {
             if (rows.Count == take)
             {
@@ -191,17 +208,23 @@ public static partial class Operations
     public static async Task<int> CountAsync(BLiteEngine engine, string collectionName, string? filter, CancellationToken ct)
         => await (await BuildQueryAsync(Open(engine, collectionName), filter, null, ct)).CountAsync(ct);
 
-    private static async Task<BlqlQuery> BuildQueryAsync(DynamicCollection collection, string? filter, string? sort, CancellationToken ct)
+    private static async Task<DocumentQuery> BuildQueryAsync(DynamicCollection collection, string? filter, string? sort, CancellationToken ct)
     {
         try
         {
-            var query = collection.Query(BlqlFilter.Empty);
-            if (!string.IsNullOrWhiteSpace(filter))
-            {
-                var types = await SampleFieldsAsync(collection, ct);
-                query = collection.Query(new FilterReader(name => types.TryGetValue(name, out var field) ? field.Value.Type : null).Read(filter));
-            }
-            return string.IsNullOrWhiteSpace(sort) ? query : query.Sort(sort);
+            var order = string.IsNullOrWhiteSpace(sort) ? null : BlqlSortParser.Parse(sort);
+            if (string.IsNullOrWhiteSpace(filter)) return new DocumentQuery(collection, BlqlFilter.Empty, order, null);
+
+            var types = await SampleFieldsAsync(collection, ct);
+            var reader = new FilterReader(name => types.TryGetValue(name, out var field) ? field.Value.Type : null);
+            var conditions = reader.Read(filter);
+            if (reader.SimilarTo is { } similar)
+                conditions = BlqlFilter.And(conditions, BlqlFilter.NearVector(similar.Field, await ReadVectorAsync(collection, similar.Field, similar.Document, ct), similar.K));
+            (string, string)? search = reader.Search is { } words ? (FindIndex(collection, words.Field, IndexType.FullText)
+                ?? throw new HostException(HostException.Invalid, $"{words.Field} has no full-text index. Create one to search it, or use contains."), words.Text) : null;
+            if (reader.SimilarTo is { } near && FindIndex(collection, near.Field, IndexType.Vector) == null)
+                throw new HostException(HostException.Invalid, $"{near.Field} has no index for similarity search. Create one first.");
+            return new DocumentQuery(collection, conditions, order, search);
         }
         catch (JsonException ex)
         {
@@ -212,6 +235,32 @@ public static partial class Operations
         {
             throw new HostException(HostException.Invalid, ex.Message, ex);
         }
+    }
+
+    private static string? FindIndex(DynamicCollection collection, string field, IndexType type)
+        => collection.GetIndexDescriptors().FirstOrDefault(index => index.Type == type && index.FieldPath.Equals(field, StringComparison.OrdinalIgnoreCase))?.Name;
+
+    private static async Task<float[]> ReadVectorAsync(DynamicCollection collection, string field, string key, CancellationToken ct)
+    {
+        var vector = GetField(await FindAsync(collection, key, ct), field);
+        return VectorLength(vector) != null
+            ? [.. vector.AsArray.Select(ToSingle)]
+            : throw new HostException(HostException.Invalid, $"The document has no vector in {field}.");
+
+        static float ToSingle(BsonValue number) => number.Type switch
+        {
+            BsonType.Double => (float)number.AsDouble,
+            BsonType.Decimal128 => (float)number.AsDecimal,
+            _ => number.AsInt64,
+        };
+    }
+
+    /// <summary>The value at a path such as <c>address.city</c>, or a null.</summary>
+    private static BsonValue GetField(BsonDocument document, string path)
+    {
+        if (document.TryGetValue(path, out var value)) return value;
+        var dot = path.IndexOf('.');
+        return dot > 0 && document.TryGetValue(path[..dot], out var inner) && inner.IsDocument ? GetField(inner.AsDocument, path[(dot + 1)..]) : BsonValue.Null;
     }
 
     private static Row ToRow(BsonDocument document, IReadOnlyCollection<string> expand)
@@ -431,11 +480,11 @@ public static partial class Operations
         }
     }
 
-    private static async Task<long> WriteJsonAsync(BlqlQuery query, TextWriter writer, bool asArray, Action<long> report, CancellationToken ct)
+    private static async Task<long> WriteJsonAsync(DocumentQuery query, TextWriter writer, bool asArray, Action<long> report, CancellationToken ct)
     {
         long count = 0;
         if (asArray) await writer.WriteAsync("[");
-        await foreach (var document in query.AsAsyncEnumerable(ct))
+        await foreach (var document in query.ReadAsync(ct: ct))
         {
             if (asArray) await writer.WriteAsync(count == 0 ? "\n" : ",\n");
             await writer.WriteAsync(BsonJson.ToJson(document, indented: asArray));
@@ -446,18 +495,18 @@ public static partial class Operations
         return count;
     }
 
-    private static async Task<long> WriteCsvAsync(BlqlQuery query, TextWriter writer, Action<long> report, CancellationToken ct)
+    private static async Task<long> WriteCsvAsync(DocumentQuery query, TextWriter writer, Action<long> report, CancellationToken ct)
     {
         // The header needs every field any document has, so go through them twice.
         var columns = new List<string>();
         var known = new HashSet<string>();
-        await foreach (var document in query.AsAsyncEnumerable(ct))
+        await foreach (var document in query.ReadAsync(ct: ct))
             foreach (var (name, _) in document.EnumerateFields())
                 if (known.Add(name)) columns.Add(name);
         await writer.WriteLineAsync(string.Join(',', columns.Select(EscapeCsv)));
 
         long count = 0;
-        await foreach (var document in query.AsAsyncEnumerable(ct))
+        await foreach (var document in query.ReadAsync(ct: ct))
         {
             var values = new Dictionary<string, BsonValue>();
             foreach (var (name, value) in document.EnumerateFields()) values[name] = value;

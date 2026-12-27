@@ -149,6 +149,13 @@ export class Commands implements GridActions {
         await this.documents.openNew(database, collection, snippet, vscode.ViewColumn.Beside);
     }
 
+    /** Shows C# classes for the documents, to save or to copy from. */
+    async generateClass({ database, collection }: NodeOf<'collection'>): Promise<void> {
+        const content = await withProgress(`Reading ${collection.name}`, options =>
+            database.request<string>('class', { collection: collection.name }, options));
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'csharp', content }));
+    }
+
     // ── Documents ────────────────────────────────────────────────────────────
 
     async deleteDocuments(database: Database, collection: string, target: Target): Promise<void> {

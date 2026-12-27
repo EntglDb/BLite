@@ -34,6 +34,10 @@ export interface FieldInfo {
     example: string;
     /** For an array of numbers, how many there are. */
     vectorLength?: number;
+    /** Whether `search` works on it. */
+    hasTextIndex?: boolean;
+    /** Whether `similar to` works on it. */
+    hasVectorIndex?: boolean;
 }
 
 export interface QueryResult {

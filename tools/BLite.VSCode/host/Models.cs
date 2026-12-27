@@ -12,7 +12,9 @@ public sealed record IndexInfo(string Name, string Type, string Field, bool IsUn
 
 /// <summary>A field found in a sample of a collection's documents, nested ones as <c>a.b</c>.</summary>
 /// <param name="Example">The JSON of a value.</param>
-public sealed record FieldInfo(string Name, string Type, string Example, int? VectorLength);
+/// <param name="HasTextIndex">Whether <c>$search</c> works on it.</param>
+/// <param name="HasVectorIndex">Whether <c>$similarTo</c> works on it.</param>
+public sealed record FieldInfo(string Name, string Type, string Example, int? VectorLength, bool HasTextIndex, bool HasVectorIndex);
 
 public sealed record QueryResult(IReadOnlyList<string> Columns, IReadOnlyList<Row> Rows, bool HasMore, double ElapsedMs);
 
