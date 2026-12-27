@@ -10,6 +10,9 @@ public class ConvertedNumbers
     public int IntValue { get; set; }
     public long LongValue { get; set; }
     public double DoubleValue { get; set; }
+    public float FloatValue { get; set; }
+    public Guid Token { get; set; }
+    public TimeSpan Span { get; set; }
     public DayOfWeek Day { get; set; }
     public int? MaybeInt { get; set; }
     public List<int?> MaybeInts { get; set; } = [];
@@ -39,6 +42,9 @@ public partial class ConvertedNumbersIndexedDbContext : DocumentDbContext
             .HasIndex(x => x.IntValue)
             .HasIndex(x => x.LongValue)
             .HasIndex(x => x.DoubleValue)
+            .HasIndex(x => x.FloatValue)
+            .HasIndex(x => x.Token)
+            .HasIndex(x => x.Span)
             .HasIndex(x => x.Day)
             .HasIndex(x => x.MaybeInt);
 }
