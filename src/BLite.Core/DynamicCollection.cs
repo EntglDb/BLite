@@ -40,7 +40,7 @@ public sealed record DynamicIndexDescriptor(
 /// Sits alongside DocumentCollection&lt;TId, T&gt; as an equally valid alternative
 /// that insists directly on the StorageEngine.
 /// </summary>
-public sealed class DynamicCollection : IDisposable
+public sealed partial class DynamicCollection : IDisposable
 {
     private readonly StorageEngine _storage;
     private readonly ITransactionHolder _transactionHolder;
@@ -97,6 +97,17 @@ public sealed class DynamicCollection : IDisposable
         /// <see cref="QueryIndexAsync"/> encodes its bounds the old way.
         /// </summary>
         public bool HasLegacyKeys { get; init; }
+
+        /// <summary>
+        /// A B-tree index of a typed collection: its keys end with the document id and depend on the
+        /// .NET type of the property. Writes go through the methods of DynamicCollection.TypedIndexes.cs,
+        /// reads scan the documents instead (#362).
+        /// </summary>
+        public bool HasTypedKeys => Kind == DynamicIndexKind.BTree && KeyFormat != IndexMetadata.DynamicKeyFormat && !HasLegacyKeys;
+
+        /// <summary>How to derive the typed keys, once known (see <see cref="ResolveTypedKeys"/>).</summary>
+        public TypedKeySource? TypedKeys { get; set; }
+
         public uint RootPageId => BTree?.RootPageId ?? Vector?.RootPageId ?? Spatial?.RootPageId ?? FullText?.RootPageId ?? 0;
 
         public DynamicSecondaryIndex(BTreeIndex btree, string fieldPath, IndexOptions options)
@@ -181,7 +192,7 @@ public sealed class DynamicCollection : IDisposable
                             : IndexOptions.CreateBTree(idxMeta.PropertyPaths);
                         var btree = new BTreeIndex(_storage, opts, idxMeta.RootPageId);
                         _secondaryIndexes[idxMeta.Name] = new DynamicSecondaryIndex(btree, fieldPath, opts) { KeyFormat = idxMeta.KeyFormat };
-                        if (idxMeta.KeyFormat != IndexMetadata.DynamicKeyFormat)
+                        if (idxMeta.KeyFormat < IndexMetadata.CheckedTypedKeyFormat && idxMeta.KeyFormat != IndexMetadata.DynamicKeyFormat)
                             uncheckedBTreeIndexes.Add(idxMeta.Name);
                         break;
                     }
@@ -292,19 +303,25 @@ public sealed class DynamicCollection : IDisposable
     /// <see cref="IndexMetadata.DynamicKeyFormat"/>, was written by this API rather than being a
     /// typed collection's index, whose keys carry the document id and must not be rebuilt as
     /// dynamic keys (BLite Studio and the migration helpers open typed collections through this API).
-    /// Its first entry decides: a dynamic index keys the document's value alone, in the old or the
-    /// current encoding. An empty index is rebuilt unless the collection has a typed schema.
+    /// The entries decide: a dynamic index keys the document's value alone, in the old or the
+    /// current encoding, and has no typed entry. An index with both is a typed one this API wrote to
+    /// up to 5.4 (#362), and the typed collection repairs it. An empty index is rebuilt unless the
+    /// collection has a typed schema.
     /// </summary>
     private bool WrittenByDynamicApi(DynamicSecondaryIndex index, CollectionMetadata metadata)
     {
+        var empty = true;
         foreach (var entry in index.BTree!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, 0UL))
         {
+            empty = false;
             var doc = ReadDocumentAt(entry.Location, 0UL);
             if (doc == null || !index.Path.TryGetNestedValue(doc, out var value)) return false;
-            return (DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
-                || (DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key));
+            if (doc.TryGetId(out var id) && TypedIndexKey.EndsWithId(entry.Key, new IndexKey(id.ToBytes()))) return false;
+            if (!(DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
+                && !(DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key)))
+                return false;
         }
-        return metadata.SchemaRootPageId == 0;
+        return !empty || metadata.SchemaRootPageId == 0;
     }
 
     /// <summary>
@@ -1249,6 +1266,16 @@ public sealed class DynamicCollection : IDisposable
                 maxKey = DynamicIndexKey.FromObject(maxValue);
         }
 
+        if (entry.HasTypedKeys)
+        {
+            foreach (var location in ScanInIndexOrder(entry, minKey, maxKey, ascending, txnId))
+            {
+                var doc = ReadDocumentAt(location, txnId);
+                if (doc != null) yield return doc;
+            }
+            yield break;
+        }
+
         foreach (var indexEntry in entry.BTree.Range(minKey, maxKey, ascending ? IndexDirection.Forward : IndexDirection.Backward, txnId))
         {
             var doc = ReadDocumentAt(indexEntry.Location, txnId);
@@ -1267,6 +1294,7 @@ public sealed class DynamicCollection : IDisposable
         {
             if (entry.Kind == DynamicIndexKind.BTree
                 && !entry.HasLegacyKeys
+                && !entry.HasTypedKeys
                 && string.Equals(entry.FieldPath, fieldPath, StringComparison.OrdinalIgnoreCase))
                 return name;
         }
@@ -2127,6 +2155,8 @@ public sealed class DynamicCollection : IDisposable
                 {
                     DynamicSecondaryIndex freshEntry = entry.Kind switch
                     {
+                        // A typed index stays typed, and as it is if its keys cannot be derived (#362).
+                        DynamicIndexKind.BTree when entry.HasTypedKeys => CreateTypedCopy(entry) ?? entry,
                         DynamicIndexKind.BTree    => new DynamicSecondaryIndex(new BTreeIndex(_storage, entry.Options), entry.FieldPath, entry.Options),
                         DynamicIndexKind.Vector   => new DynamicSecondaryIndex(new VectorSearchIndex(_storage, entry.Options), entry.FieldPath, entry.Options),
                         DynamicIndexKind.Spatial  => new DynamicSecondaryIndex(new RTreeIndex(_storage, entry.Options, 0), entry.FieldPath, entry.Options),
@@ -2151,7 +2181,7 @@ public sealed class DynamicCollection : IDisposable
                         var doc = ReadDocumentAt(e.Location, rebuildTxn.TransactionId);
                         if (doc != null)
                         {
-                            foreach (var (_, idx) in rebuildEntries)
+                            foreach (var (_, idx) in rebuilt)
                                 IndexInsert(idx, doc, e.Location, rebuildTxn);
                         }
                     }
@@ -2508,7 +2538,8 @@ public sealed class DynamicCollection : IDisposable
             {
                 Name = name,
                 RootPageId = idx.RootPageId,
-                PropertyPaths = new[] { idx.FieldPath },
+                // All the paths, as they were stored: a typed index can have several.
+                PropertyPaths = idx.Options.Fields is { Length: > 0 } fields ? fields : new[] { idx.FieldPath },
                 IsUnique = false
             };
 
@@ -2569,6 +2600,12 @@ public sealed class DynamicCollection : IDisposable
 
         foreach (var (name, idx) in _secondaryIndexes)
         {
+            if (idx.HasTypedKeys)
+            {
+                ValidateTypedKey(name, idx, id, key, document, oldDocument, transaction.TransactionId);
+                continue;
+            }
+
             if (!idx.Path.TryGetNestedValue(document, out var val)) continue;
 
             switch (idx.Kind)
@@ -2617,6 +2654,12 @@ public sealed class DynamicCollection : IDisposable
 
     private void IndexInsert(DynamicSecondaryIndex idx, BsonDocument document, DocumentLocation location, ITransaction transaction)
     {
+        if (idx.HasTypedKeys)
+        {
+            TypedIndexInsert(idx, document, location, transaction.TransactionId);
+            return;
+        }
+
         // Support nested paths with dot-notation (e.g., "address.city.name")
         if (!idx.Path.TryGetNestedValue(document, out var val)) return;
 
@@ -2642,6 +2685,12 @@ public sealed class DynamicCollection : IDisposable
 
     private void IndexDelete(DynamicSecondaryIndex idx, BsonDocument document, DocumentLocation location, ITransaction transaction)
     {
+        if (idx.HasTypedKeys)
+        {
+            TypedIndexDelete(idx, document, location, transaction.TransactionId);
+            return;
+        }
+
         // Support nested paths with dot-notation
         if (!idx.Path.TryGetNestedValue(document, out var val)) return;
 
@@ -2672,6 +2721,12 @@ public sealed class DynamicCollection : IDisposable
     /// </summary>
     private void IndexUpdate(DynamicSecondaryIndex idx, BsonDocument? oldDocument, BsonDocument newDocument, DocumentLocation oldLocation, DocumentLocation newLocation, ITransaction transaction)
     {
+        if (idx.HasTypedKeys)
+        {
+            TypedIndexUpdate(idx, oldDocument, newDocument, oldLocation, newLocation, transaction.TransactionId);
+            return;
+        }
+
         if (oldDocument != null && idx.Kind == DynamicIndexKind.Vector
             && idx.Path.TryGetNestedValue(oldDocument, out var oldVal)
             && idx.Path.TryGetNestedValue(newDocument, out var newVal)

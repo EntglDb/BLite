@@ -939,6 +939,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         RebuildFreeSpaceIndex();
 
         MigrateLegacyDecimalIndexes();
+        CheckIndexEntries();
 
         // Restore generalized retention policy and set up the scheduled timer if needed. Done last so
         // no scheduled pruning can run while an index is being rebuilt above.
@@ -951,7 +952,8 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// <see cref="IndexMetadata.KeyFormat"/> predates the exact decimal encoding, a double-keyed
     /// index holding a key of -0.0 from before -0.0 and +0.0 shared a key (#249) or of a NaN with the
     /// sign bit clear from before every NaN shared one key (#257), or a full-text
-    /// index written in another format or holding keys it did not write, is rebuilt from the
+    /// index written in another format or holding keys it did not write, or an index the
+    /// schema-less API created or whose property changed type (#362), is rebuilt from the
     /// documents into a copy that queries don't see, the first time the collection is opened. Only
     /// after the copy committed is it swapped in, with its target format, in one metadata save, and
     /// the old tree freed. If the rebuild fails or is interrupted, the copy's pages are freed and the
@@ -964,22 +966,76 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         {
             if (!index.NeedsKeyFormatMigration) continue;
 
-            var name = index.Name;
-            try
+            // One the schema-less API may have written documents for can meet some the mapper cannot
+            // read. They must not keep the collection from opening: no typed query returns them.
+            RebuildInCurrentFormat(index, skipUnreadableDocuments: index.KeyFormat >= IndexMetadata.DynamicKeyFormat && index.BTreeIndex != null);
+        }
+    }
+
+    private void RebuildInCurrentFormat(CollectionSecondaryIndex<TId, T> index, bool skipUnreadableDocuments)
+    {
+        var name = index.Name;
+        try
+        {
+            var fresh = _indexManager.CreateUnregistered(index.Definition);
+            fresh.KeyFormat = fresh.TargetKeyFormat;
+            // Run on the thread pool so a captured SynchronizationContext cannot deadlock the wait.
+            // Unless told otherwise, a document that cannot be loaded fails the migration rather than
+            // silently leaving the rebuilt index incomplete.
+            Task.Run(() => FillUnregisteredIndexAsync(fresh, CancellationToken.None, skipUnreadableDocuments)).GetAwaiter().GetResult();
+            PublishFilledIndex(fresh, copy => _indexManager.ReplaceIndex(name, copy));
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Failed to rebuild index '{name}' of collection '{_collectionName}' in its current key format; the migration is retried on the next open.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Up to 5.4 a <see cref="DynamicCollection"/> wrote its own keys into the B-tree indexes of a
+    /// typed collection, and left the typed entries of the documents it changed or deleted (#362).
+    /// The first time a collection of those releases is opened, the entries of its indexes are
+    /// compared with the primary index. One that does not match shows that the schema-less API has
+    /// written to the collection, so all of its B-tree indexes are rebuilt. An index that passes
+    /// is marked with its key format and not checked again. Skipped in a read-only database, which
+    /// can be neither repaired nor marked.
+    /// </summary>
+    private void CheckIndexEntries()
+    {
+        if (_storage.IsReadOnly) return;
+        var indexes = _indexManager.GetAllIndexes().Where(index => index.NeedsEntryCheck).ToList();
+        if (indexes.Count == 0) return;
+
+        // The primary index of a time series keeps the entries of pruned documents, whose place new
+        // ones may have taken: nothing to compare with.
+        if (!_isTimeSeries)
+        {
+            var documents = new Dictionary<ulong, (int Length, ulong Hash)>();
+            foreach (var entry in _primaryIndex.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, null))
+                documents[CollectionSecondaryIndex<TId, T>.PackLocation(entry.Location)] =
+                    CollectionSecondaryIndex<TId, T>.IdFingerprint(entry.Key.Data);
+
+            // Run on the thread pool so a captured SynchronizationContext cannot deadlock the wait.
+            var allMatch = Task.Run(() => indexes.All(index => index.EntriesMatch(documents, LoadOrDefault))).GetAwaiter().GetResult();
+            if (!allMatch)
             {
-                var fresh = _indexManager.CreateUnregistered(index.Definition);
-                fresh.KeyFormat = fresh.TargetKeyFormat;
-                // Run on the thread pool so a captured SynchronizationContext cannot deadlock the wait.
-                // A document that cannot be loaded fails the migration rather than silently leaving
-                // the rebuilt index incomplete.
-                Task.Run(() => FillUnregisteredIndexAsync(fresh, CancellationToken.None)).GetAwaiter().GetResult();
-                PublishFilledIndex(fresh, copy => _indexManager.ReplaceIndex(name, copy));
+                System.Diagnostics.Trace.TraceWarning(
+                    $"BLite: the indexes of collection '{_collectionName}' are rebuilt because an earlier release wrote to it " +
+                    "through the schema-less API and left entries that do not match its documents.");
+                foreach (var index in indexes) RebuildInCurrentFormat(index, skipUnreadableDocuments: true);
+                return;
             }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException(
-                    $"Failed to rebuild index '{name}' of collection '{_collectionName}' in its current key format; the migration is retried on the next open.", ex);
-            }
+        }
+
+        foreach (var index in indexes)
+            _indexManager.SetKeyFormat(index.Name, index.TargetKeyFormat);
+
+        T? LoadOrDefault(DocumentLocation location)
+        {
+            // A document the mapper cannot read says nothing about the index.
+            try { return FindByLocationAsync(location, 0UL).AsTask().GetAwaiter().GetResult(); }
+            catch { return default; }
         }
     }
 
@@ -1836,12 +1892,12 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// or indexed, or the commit fails, every page of the index is freed, including the pages its
     /// splits added, the index is disposed and the exception propagates.
     /// </summary>
-    private async Task FillUnregisteredIndexAsync(CollectionSecondaryIndex<TId, T> index, CancellationToken ct)
+    private async Task FillUnregisteredIndexAsync(CollectionSecondaryIndex<TId, T> index, CancellationToken ct, bool skipUnreadableDocuments = false)
     {
         var transaction = _storage.BeginTransaction(IsolationLevel.ReadCommitted);
         try
         {
-            await FillIndexAsync(index, transaction, skipUnreadableDocuments: false, ct).ConfigureAwait(false);
+            await FillIndexAsync(index, transaction, skipUnreadableDocuments, ct).ConfigureAwait(false);
             await transaction.CommitAsync(ct);
         }
         catch
