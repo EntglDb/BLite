@@ -391,9 +391,31 @@ async function closeTabs(matches: (uri: vscode.Uri) => boolean): Promise<void> {
     if (tabs.length) await vscode.window.tabGroups.close(tabs);
 }
 
-function withProgress<T>(title: string, run: (options: { token: vscode.CancellationToken; onProgress(count: number): void }) => Promise<T>, cancellable = true): Thenable<T> {
-    return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable }, (progress, token) =>
-        run({ token, onProgress: count => progress.report({ message: documentCount(count) }) }));
+async function withProgress<T>(title: string, run: (options: { token: vscode.CancellationToken; onProgress(count: number): void }) => Promise<T>, cancellable = true): Promise<T> {
+    // Shown only for what takes a while: a notification that flashes by is a distraction.
+    const cancellation = new vscode.CancellationTokenSource();
+    let count = 0;
+    let show: ((count: number) => void) | undefined;
+    const task = run({
+        token: cancellation.token,
+        onProgress: value => {
+            count = value;
+            show?.(value);
+        },
+    });
+    const finished = task.then(() => undefined, () => undefined);
+    const timer = setTimeout(() => void vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable }, (progress, token) => {
+        token.onCancellationRequested(() => cancellation.cancel());
+        show = value => progress.report({ message: documentCount(value) });
+        if (count) show(count);
+        return finished;
+    }), 500);
+    try {
+        return await task;
+    } finally {
+        clearTimeout(timer);
+        cancellation.dispose();
+    }
 }
 
 /** Offers the known fields and accepts any other, because fields need not exist yet. */

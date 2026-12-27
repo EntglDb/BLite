@@ -201,6 +201,20 @@ exports.tests = {
         assert.equal(await grid.value(row.id, 'address.nothing.there'), null);
     },
 
+    async 'keeps the layout of a grid that was closed'({ databases, grids }) {
+        const find = () => [...grids.grids.values()].find(item => item.collection === 'orders');
+        const database = databases.get(file);
+        grids.open(database, 'orders');
+        await waitFor('the page', () => !find().running && find().state.order === undefined);
+        find().state = { ...find().state, filter: 'number > 3', skip: 100, order: ['total', 'number'], hidden: ['shipped'] };
+        find().panel.dispose();
+        await waitFor('the grid to close', () => !find());
+        grids.open(database, 'orders');
+        const { order, hidden, filter, skip } = find().state;
+        assert.deepEqual({ order, hidden, filter, skip }, { order: ['total', 'number'], hidden: ['shipped'], filter: '', skip: 0 });
+        find().panel.dispose();
+    },
+
     async 'finds similar documents from a cell'({ databases, grids }) {
         const database = databases.get(file);
         await database.request('createCollection', { collection: 'notes' });

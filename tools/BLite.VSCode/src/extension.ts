@@ -13,7 +13,7 @@ export function activate(context: vscode.ExtensionContext) {
     const databases = new Databases(host, context.workspaceState, context.secrets);
     const documents = new DocumentFiles(databases);
     const commands = new Commands(databases, documents);
-    const grids = commands.grids = new Grids(context.extensionUri, databases, documents, commands);
+    const grids = commands.grids = new Grids(context.extensionUri, databases, documents, commands, context.workspaceState);
     const tree = commands.tree = new DatabaseTree(databases);
 
     const register = (name: string, run: (...args: any[]) => unknown) =>

@@ -16,6 +16,9 @@ export interface GridActions {
     revert(database: Database, collection: string, redo: boolean, id?: number): Promise<void>;
 }
 
+/** What a grid still knows when it is opened again. */
+type Layout = Pick<GridState, 'history' | 'widths' | 'order' | 'hidden' | 'expanded'>;
+
 /** The document grids, one panel per collection. */
 export class Grids implements vscode.Disposable, vscode.WebviewPanelSerializer<GridState> {
     private readonly grids = new Map<string, Grid>();
@@ -23,7 +26,7 @@ export class Grids implements vscode.Disposable, vscode.WebviewPanelSerializer<G
 
     constructor(
         private readonly extensionUri: vscode.Uri, private readonly databases: Databases,
-        private readonly documents: DocumentFiles, private readonly actions: GridActions) {
+        private readonly documents: DocumentFiles, private readonly actions: GridActions, private readonly memory: vscode.Memento) {
         this.subscriptions = [
             vscode.window.registerWebviewPanelSerializer(gridViewType, this),
             documents.onDidSave(({ database, collection }) => this.reload(database, collection)),
@@ -41,7 +44,8 @@ export class Grids implements vscode.Disposable, vscode.WebviewPanelSerializer<G
         }
         const panel = vscode.window.createWebviewPanel(gridViewType, collection, vscode.ViewColumn.Active,
             { retainContextWhenHidden: true, enableFindWidget: true });
-        this.attach(panel, { database: database.path, collection, filter: '', skip: 0, history: [], widths: {} });
+        const layout = this.memory.get<Layout>(layoutKey(database.path, collection));
+        this.attach(panel, { history: [], widths: {}, ...layout, database: database.path, collection, filter: '', skip: 0 });
     }
 
     async deserializeWebviewPanel(panel: vscode.WebviewPanel, state: GridState | undefined): Promise<void> {
@@ -87,7 +91,10 @@ export class Grids implements vscode.Disposable, vscode.WebviewPanelSerializer<G
         const grid = new Grid(panel, this.extensionUri, this.databases.get(state.database)!, state, this.documents, this.actions,
             () => this.reload(grid.database, grid.collection));
         this.grids.set(key, grid);
-        panel.onDidDispose(() => this.grids.delete(key));
+        panel.onDidDispose(() => {
+            this.grids.delete(key);
+            void this.memory.update(layoutKey(state.database, state.collection), grid.layout);
+        });
     }
 }
 
@@ -115,6 +122,11 @@ class Grid {
 
     get collection(): string {
         return this.state.collection;
+    }
+
+    get layout(): Layout {
+        const { history, widths, order, hidden, expanded } = this.state;
+        return { history, widths, order, hidden, expanded };
     }
 
     post(message: ToWebview): void {
@@ -281,6 +293,10 @@ async function chooseColumns(columns: string[], hidden: string[]): Promise<strin
     const items = columns.map(label => ({ label, picked: !hidden.includes(label) }));
     const shown = await vscode.window.showQuickPick(items, { title: 'Columns', placeHolder: 'Choose the columns to show', canPickMany: true });
     return shown && columns.filter(name => !shown.some(({ label }) => label === name));
+}
+
+function layoutKey(database: string, collection: string): string {
+    return `layout:${gridKey(database, collection)}`;
 }
 
 function gridKey(database: string, collection: string): string {

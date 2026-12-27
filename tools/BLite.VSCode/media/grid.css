@@ -31,7 +31,7 @@ header, footer {
 header { flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 #run { margin-right: 12px; }
 
-.filter { position: relative; flex: 1 1 420px; min-width: 0; }
+.filter { position: relative; flex: 1 1 320px; min-width: 0; }
 
 #filter {
   width: 100%;
