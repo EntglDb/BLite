@@ -111,6 +111,7 @@ By default an application opens a BLite database for itself only. The extension 
 
 - BLite stores field names in lower case.
 - Key-value entries that hold text are edited like files, and saving one does not change when it expires. Binary values can only be viewed and deleted.
+- In a database written by an application, a field cannot be changed if it belongs to a compound index, or if its property has another name or a value converter. The extension says so and changes nothing.
 - A filter can have one `search`, and only as a condition of its own or joined with `and`.
 
 ## Settings

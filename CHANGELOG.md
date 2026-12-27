@@ -2,6 +2,45 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="5.5.0"></a>
+## [5.5.0](https://www.github.com/EntglDb/BLite/releases/tag/v5.5.0) (2026-12-27)
+
+### Upgrade notes
+
+* **Indexes of typed collections are checked, and rebuilt if damaged ([#362](https://www.github.com/EntglDb/BLite/issues/362)).** Writes through `BLiteEngine` or `DynamicCollection` to a collection of a `DocumentDbContext` left its secondary indexes wrong, so typed queries missed documents or returned stale ones. The first time a typed collection written by 5.4 or earlier is opened, its indexes are compared with its documents and rebuilt if they do not match. This happens once and takes a pass over the collection: about 0.3 s for 300,000 documents with 2 indexes that are fine, about 9 s if they are rebuilt. Read-only databases are not repaired.
+* **Schema-less writes that are refused.** A write through the schema-less API to a typed collection now throws a `BLiteValidationException`, before anything is written, if it changes a field whose index key cannot be derived: compound indexes, renamed properties and properties with a value converter. Schema-less queries no longer use typed indexes: they scan the documents, which is slower on large collections but returns the right ones.
+* **Compound indexes ([#365](https://www.github.com/EntglDb/BLite/issues/365)).** Indexes on several properties did not work: queries on their first property returned nothing, and unique ones refused valid documents and accepted duplicates. They are rebuilt on the first open. A selector with anything other than properties, such as `new { p.Room, Guest = p.Guest.ToUpper() }`, now throws an `ArgumentException`, also when it is declared in the model. The bounds of `QueryIndexAsync` on a compound index need a value for each property. **Do not go back to 5.4 on a database with compound indexes.**
+* **Key-value store ([#361](https://www.github.com/EntglDb/BLite/issues/361)).** `KvStore` lost keys on reopening once its page directory was full, at about 12 MB with the default settings. The directory can now grow, and keys lost by earlier releases are found again: if the directory is full, the first open reads the header of every page once. A key that was lost, set again and then deleted can come back with its old value. Earlier releases still see only the first part of the directory, and keys they add after that are lost. `Set` with a value too large for a page now keeps the old value instead of deleting it.
+* **Small and unsigned integers ([#360](https://www.github.com/EntglDb/BLite/issues/360)).** Properties of type `sbyte`, `short`, `ushort`, `uint` and `ulong` were skipped with a build warning, so their values were not saved. They are now stored. Documents written earlier read back 0 until they are saved again. Indexes on these types do not make queries faster.
+* **Query results that change ([#360](https://www.github.com/EntglDb/BLite/issues/360)).** Casts in a LINQ predicate that change the value, such as `(int)x.Price == 5`, are now applied. `OrderBy(...).Take(n)` on `TimeSpan`, `Guid`, `byte` and other types whose index keys sort differently now returns the right rows. Generated `{Property}Min` and `{Property}Max` filters no longer count null as zero.
+* **BLQL on nested fields ([#358](https://www.github.com/EntglDb/BLite/issues/358)).** `{ "address.city": "Rome" }` now filters, and sorts, on a field inside another document. Before, it matched nothing without an error, or everything with `$ne` or `$exists: false`.
+* **Lock timeouts with a passphrase.** `BLiteEngine` and `DocumentDbContext` now honour `baseConfig.LockTimeout` for databases encrypted with a passphrase. `DocumentDbContext` honours `baseConfig.AllowMultiProcessAccess` there too.
+* **VS Code extension.** It is released separately, on the Visual Studio Marketplace, as `EntglDb.blite`.
+
+### Features
+
+* **blql:** filter and sort by fields inside other documents ([#358](https://www.github.com/EntglDb/BLite/issues/358)) ([9468ae2](https://www.github.com/EntglDb/BLite/commit/9468ae2753910f35b9715a535c2548c19e0db73f))
+* **generator:** store sbyte, short, ushort, uint and ulong properties ([5833a6e](https://www.github.com/EntglDb/BLite/commit/5833a6ec0053129eca3a1b433cbd6df615f73b47))
+* **vscode:** add a VS Code extension to browse and edit databases ([#357](https://www.github.com/EntglDb/BLite/issues/357)) ([b368fdc](https://www.github.com/EntglDb/BLite/commit/b368fdce4cb32d20951c957b45cc2e2780398839))
+
+### Bug Fixes
+
+* **bson:** export DateTimeOffset values to JSON instead of null ([#357](https://www.github.com/EntglDb/BLite/issues/357)) ([b368fdc](https://www.github.com/EntglDb/BLite/commit/b368fdce4cb32d20951c957b45cc2e2780398839))
+* **bson:** write the coordinates that BsonValue.FromCoordinates holds ([#357](https://www.github.com/EntglDb/BLite/issues/357)) ([b368fdc](https://www.github.com/EntglDb/BLite/commit/b368fdce4cb32d20951c957b45cc2e2780398839))
+* **dynamic:** write typed keys into the indexes of a typed collection ([5374ed8](https://www.github.com/EntglDb/BLite/commit/5374ed8079ec18ccacad509ca89d61f679ddad71))
+* **encryption:** honour the lock timeouts with a passphrase ([#357](https://www.github.com/EntglDb/BLite/issues/357)) ([b368fdc](https://www.github.com/EntglDb/BLite/commit/b368fdce4cb32d20951c957b45cc2e2780398839))
+* **generator:** make integer casts independent of overflow checking ([49087a7](https://www.github.com/EntglDb/BLite/commit/49087a7ec8b5c34307ea9429f05b2259cb014c62))
+* **indexes:** give compound indexes a key made of their values ([b48c3cd](https://www.github.com/EntglDb/BLite/commit/b48c3cd8ef83acecb3d827f88c18a9ca1398c9e8))
+* **kv:** keep the old value when a new one is too large ([#357](https://www.github.com/EntglDb/BLite/issues/357)) ([b368fdc](https://www.github.com/EntglDb/BLite/commit/b368fdce4cb32d20951c957b45cc2e2780398839))
+* **kv:** keep every key when the page directory is full ([a42b32b](https://www.github.com/EntglDb/BLite/commit/a42b32b4857723fe2f35d78df329d8677b799457))
+* **kv:** make the key-value store safe for concurrent use ([ba36f85](https://www.github.com/EntglDb/BLite/commit/ba36f8507a85b59dc8dbb0ce456eeaec57c6d9c9))
+* **query:** respect conversions of numeric properties and null items ([ff3d5db](https://www.github.com/EntglDb/BLite/commit/ff3d5dbf4c5e21fd20f72dbf8811dee3650b58d8))
+* **query:** use an index for OrderBy and casts only when it fits ([7911da9](https://www.github.com/EntglDb/BLite/commit/7911da9bf8cd56718ffc88d56aebb9d02e1e67db))
+
+### Performance
+
+* **bson:** start the offset table where it covers the most fields: reading a field far from the start of a document takes about 40% less time ([#359](https://www.github.com/EntglDb/BLite/issues/359)) ([944a012](https://www.github.com/EntglDb/BLite/commit/944a012))
+
 <a name="5.4.1"></a>
 ## [5.4.1](https://www.github.com/EntglDb/BLite/releases/tag/v5.4.1) (2026-12-19)
 

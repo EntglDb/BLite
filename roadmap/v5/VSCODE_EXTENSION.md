@@ -26,7 +26,7 @@
 - [x] Screenshots and animation for the Marketplace page
 - [ ] Second manual trial, with the features added after the first; then merge #358 and #357
 - [ ] Manual trial on Windows
-- [ ] Add the repository and `vscode-extension.yml` as a trusted publisher of `EntglDb` on the Marketplace (once, by the owner)
+- [x] Add the repository and `vscode-extension.yml` as a trusted publisher of `EntglDb` on the Marketplace (once, by the owner)
 - [ ] Tag `vscode-v0.1.0`, with the next release of the engine
 
 ## Known limits
@@ -34,4 +34,5 @@
 - Undo is kept in memory: it is lost when VS Code closes, and does not cover imports, key-value entries, or dropping and emptying a collection.
 - Creating a database encrypted with a master key is not offered; opening one is.
 - Binary key-value entries cannot be edited.
+- In a typed collection, fields in a compound index, renamed or with a value converter cannot be changed (#364).
 - Time-series settings, vector sources, schemas and the GDPR tools are only in BLite Studio.
