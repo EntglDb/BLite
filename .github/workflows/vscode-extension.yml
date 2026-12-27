@@ -42,6 +42,19 @@ jobs:
         run: |
           npm ci
           npm test
+      - name: Test the extension in VS Code
+        working-directory: tools/BLite.VSCode
+        shell: bash
+        env:
+          BLITE_TEST_DOWNLOAD: 1
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Ubuntu does not let Electron create its sandbox unless told to.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            xvfb-run -a npm run test:vscode
+          else
+            npm run test:vscode
+          fi
 
   package:
     needs: test

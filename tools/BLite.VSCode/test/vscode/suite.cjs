@@ -113,8 +113,9 @@ const tests = {
 
 exports.run = async () => {
     const extension = await vscode.extensions.getExtension('EntglDb.blite').activate();
+    const all = { ...tests, ...require('./flows.cjs').tests };
     let failed = 0;
-    for (const [name, test] of Object.entries(tests)) {
+    for (const [name, test] of Object.entries(all)) {
         try {
             await test.call(extension, extension);
             report(`ok   ${name}`);
@@ -130,5 +131,5 @@ exports.run = async () => {
         extension.grids.open(extension.databases.get(file), 'people');
         await new Promise(resolve => setTimeout(resolve, Number(process.env.BLITE_TEST_WAIT)));
     }
-    if (failed) throw new Error(`${failed} of ${Object.keys(tests).length} tests failed`);
+    if (failed) throw new Error(`${failed} of ${Object.keys(all).length} tests failed`);
 };

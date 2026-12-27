@@ -1,0 +1,200 @@
+// The commands that ask something, answered as a user would.
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const path = require('node:path');
+const vscode = require('vscode');
+
+const file = process.env.BLITE_TEST_DATABASE;
+const beside = name => path.join(path.dirname(file), name);
+
+/**
+ * Runs an action while answering, in order, the questions it asks. An answer is
+ * [kind, reply]: the label of a button or an item, a text, a file name, or undefined to cancel.
+ * Returns the messages shown.
+ */
+async function answering(answers, action) {
+    const { window } = vscode;
+    const original = {};
+    const messages = [];
+    const next = (kind, what) => {
+        const [expected, reply] = answers.shift() ?? [];
+        assert.equal(kind, expected, `Unexpected question: ${what}`);
+        return reply;
+    };
+    const replace = (name, implementation) => {
+        original[name] = window[name];
+        window[name] = implementation;
+    };
+    const message = async (text, ...rest) => {
+        const options = typeof rest[0] === 'object' ? rest.shift() : {};
+        messages.push([text, options.detail].filter(Boolean).join(' | '));
+        // A notification may be ignored; a dialog has to be answered.
+        if (!options.modal && answers[0]?.[0] !== 'message') return undefined;
+        const reply = next('message', text);
+        if (reply !== undefined) assert.ok(rest.includes(reply), `${reply} is not one of ${rest}`);
+        return reply;
+    };
+    for (const name of ['showInformationMessage', 'showWarningMessage', 'showErrorMessage']) replace(name, message);
+    replace('showOpenDialog', async ({ title }) => {
+        const reply = next('open', title);
+        return reply && [vscode.Uri.file(beside(reply))];
+    });
+    replace('showSaveDialog', async ({ title }) => {
+        const reply = next('save', title);
+        return reply && vscode.Uri.file(beside(reply));
+    });
+    replace('showQuickPick', async (items, { title }) => {
+        const reply = next('pick', title);
+        const item = items.find(({ label }) => label === reply);
+        assert.ok(item || reply === undefined, `${reply} is not one of ${items.map(({ label }) => label)}`);
+        return item;
+    });
+    replace('showInputBox', async ({ prompt, validateInput }) => {
+        const reply = next('input', prompt);
+        if (reply !== undefined) assert.equal(await validateInput?.(reply), undefined);
+        return reply;
+    });
+    try {
+        await action();
+        assert.deepEqual(answers, [], 'Not every question was asked');
+        return messages;
+    } finally {
+        Object.assign(window, original);
+    }
+}
+
+const collection = (database, name) => ({ kind: 'collection', database, collection: database.info.collections.find(item => item.name === name) });
+const count = (database, name, filter) => database.request('count', { collection: name, filter });
+
+async function waitFor(what, get) {
+    for (let i = 0; i < 100; i++) {
+        if (await get()) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error(`Timed out waiting for ${what}`);
+}
+
+exports.tests = {
+    async 'exports what matches a filter and imports it again'({ databases, commands }) {
+        const database = databases.get(file);
+        const query = { filter: '{"age": {"$gt": 70}}', sort: '{"age": 1}', skip: 0 };
+        const expected = await count(database, 'people', query.filter);
+        assert.ok(expected > 0);
+
+        for (const [format, name] of [['JSON', 'old.json'], ['NDJSON', 'old.ndjson'], ['CSV', 'old.csv']]) {
+            const [message] = await answering([['pick', format], ['save', name]], () => commands.exportFrom(database, 'people', query));
+            assert.ok(message.startsWith(`Exported ${expected.toLocaleString()} documents`), message);
+        }
+        assert.equal(JSON.parse(readFileSync(beside('old.json'), 'utf8')).length, expected);
+
+        await answering([['open', 'old.ndjson'], ['input', 'old']], () => commands.import({ kind: 'database', database }));
+        assert.equal(await count(database, 'old'), expected);
+        // Once more: the same documents replace themselves, or stop the import.
+        const [replaced] = await answering([['open', 'old.json'], ['pick', 'Replace them']], () => commands.import(collection(database, 'old')));
+        assert.match(replaced, /replaced/);
+        await assert.rejects(answering([['open', 'old.json'], ['pick', 'Stop at the first one']], () => commands.import(collection(database, 'old'))));
+        assert.equal(await count(database, 'old'), expected);
+        assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab.label === 'old');
+    },
+
+    async 'does nothing when a question is cancelled'({ databases, commands }) {
+        const database = databases.get(file);
+        const before = JSON.stringify(database.info);
+        await answering([['pick', undefined]], () => commands.export(collection(database, 'people')));
+        await answering([['pick', 'JSON'], ['save', undefined]], () => commands.export(collection(database, 'people')));
+        await answering([['open', undefined]], () => commands.import(collection(database, 'people')));
+        await answering([['save', undefined]], () => commands.createDatabase());
+        await answering([['input', undefined]], () => commands.createCollection({ kind: 'database', database }));
+        await answering([['message', undefined]], () => commands.truncate(collection(database, 'people')));
+        await answering([['message', undefined]], () => commands.dropCollection(collection(database, 'people')));
+        await answering([['save', undefined]], () => commands.backup({ kind: 'database', database }));
+        assert.equal(await count(database, 'people'), 2500);
+        await database.refresh();
+        assert.equal(JSON.stringify(database.info), before);
+    },
+
+    async 'creates and deletes collections and indexes'({ databases, commands }) {
+        const database = databases.get(file);
+        await answering([['input', 'places']], () => commands.createCollection({ kind: 'database', database }));
+        await database.request('insert', { collection: 'places', json: '{"name": "Rome", "at": [41.9, 12.5]}' });
+
+        const create = async (field, answers) => {
+            const done = answering(answers, () => commands.createIndex(collection(database, 'places')));
+            // The list of fields is a real one: choose from it with the keyboard's commands.
+            await new Promise(resolve => setTimeout(resolve, 700));
+            for (let i = 0; i < field; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
+            await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+            await done;
+        };
+        await create(0, [['pick', 'Unique values']]);
+        await create(1, [['pick', 'Location search']]);
+        const { indexes } = collection(database, 'places').collection;
+        assert.deepEqual(indexes.map(index => [index.field, index.type, index.isUnique]).sort(), [['at', 'Spatial', false], ['name', 'BTree', true]]);
+
+        const node = { kind: 'index', database, ...collection(database, 'places'), index: indexes.find(index => index.isUnique) };
+        const [question] = await answering([['message', 'Delete Index']], () => commands.dropIndex(node));
+        assert.match(question, /duplicate values will be accepted/);
+        assert.equal(collection(database, 'places').collection.indexes.length, 1);
+
+        await answering([['message', 'Delete All']], () => commands.truncate(collection(database, 'places')));
+        assert.equal(await count(database, 'places'), 0);
+        await answering([['message', 'Delete Collection']], () => commands.dropCollection(collection(database, 'places')));
+        assert.ok(!database.info.collections.some(({ name }) => name === 'places'));
+    },
+
+    async 'deletes documents from the grid after confirming'({ databases, grids }) {
+        const database = databases.get(file);
+        const { rows } = await database.request('query', { collection: 'old', skip: 0, take: 2 });
+        const before = await count(database, 'old');
+        grids.open(database, 'old');
+        const grid = [...grids.grids.values()].find(item => item.collection === 'old');
+        const remove = answers => answering(answers, async () => {
+            grids.command('delete', { panel: grid.id, id: rows[0].id, field: 'name' });
+            await waitFor('the question', () => answers.length === 0);
+        });
+        await waitFor('the grid', () => !grid.running);
+        await remove([['message', undefined]]);
+        assert.equal(await count(database, 'old'), before);
+        await remove([['message', 'Delete']]);
+        await waitFor('the deletion', async () => await count(database, 'old') === before - 1);
+    },
+
+    async 'backs up and compacts a database'({ databases, commands }) {
+        const database = databases.get(file);
+        const node = { kind: 'database', database };
+        const [saved] = await answering([['save', 'copy.db'], ['message', 'Open Backup Read-Only']], () => commands.backup(node));
+        assert.match(saved, /Backed up/);
+        const copy = databases.get(beside('copy.db'));
+        assert.ok(copy.readOnly);
+        assert.equal(await count(copy, 'people'), 2500);
+        await assert.rejects(answering([['save', 'copy.db']], () => commands.backup(node)), /in the list/);
+        await commands.closeDatabase({ kind: 'database', database: copy });
+        assert.ok(existsSync(beside('copy.db')));
+
+        const [compacted] = await answering([], () => commands.vacuum(node));
+        assert.match(compacted, /ompact/);
+        assert.equal(await count(database, 'people'), 2500);
+    },
+
+    async 'creates an encrypted database and asks for its passphrase'({ databases, commands }) {
+        await answering([['save', 'secret.db'], ['pick', 'Encrypted'], ['input', 'open sesame'], ['input', 'open sesame']], () => commands.createDatabase());
+        let database = databases.get(beside('secret.db'));
+        assert.ok(database.info.isEncrypted);
+        await database.request('createCollection', { collection: 'notes' });
+        await commands.closeDatabase({ kind: 'database', database });
+        assert.ok(!databases.get(beside('secret.db')));
+
+        const open = () => commands.openFile(vscode.Uri.file(beside('secret.db')), false);
+        await assert.rejects(answering([['input', undefined]], open), { code: 'passphrase_required' });
+        await answering([['input', 'wrong'], ['input', 'open sesame']], open);
+        database = databases.get(beside('secret.db'));
+        assert.deepEqual(database.info.collections.map(({ name }) => name), ['notes']);
+        await commands.closeDatabase({ kind: 'database', database });
+    },
+
+    async 'refuses files that are not databases'({ commands, databases }) {
+        writeFileSync(beside('other.db'), 'SQLite format 3\0 and more');
+        await assert.rejects(commands.openFile(vscode.Uri.file(beside('other.db')), false), { code: 'not_blite' });
+        assert.ok(!databases.get(beside('other.db')));
+    },
+};

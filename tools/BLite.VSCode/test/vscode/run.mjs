@@ -1,15 +1,16 @@
 // Runs suite.cjs inside an installed VS Code, with a profile of its own.
-// Set VSCODE_PATH if VS Code is not in the usual place.
+// Set VSCODE_PATH if VS Code is not in the usual place, or BLITE_TEST_DOWNLOAD=1 to download it.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { createSample } from './sample.mjs';
 
 const extension = fileURLToPath(new URL('../..', import.meta.url));
-const code = [
+const code = process.env.BLITE_TEST_DOWNLOAD ? await downloadAndUnzipVSCode('stable') : [
     process.env.VSCODE_PATH,
     '/Applications/Visual Studio Code.app/Contents/MacOS/Code',
     path.join(process.env.LOCALAPPDATA ?? '', 'Programs/Microsoft VS Code/Code.exe'),
