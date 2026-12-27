@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
 namespace BLite.Core.Storage;
@@ -18,13 +19,18 @@ public sealed partial class StorageEngine
 
     // Hash index:  UTF-8 key string → page+slot location.
     // Populated at open-time by warm-up scan; kept in sync on every mutation.
-    private readonly ConcurrentDictionary<string, KvEntryLocation> _kvIndex =
+    // Read without a lock, changed under _kvWriteLock. Compaction moves the entries, so it
+    // builds a new index and replaces this one.
+    private volatile ConcurrentDictionary<string, KvEntryLocation> _kvIndex =
         new(StringComparer.Ordinal);
 
     /// <summary>Ordered list of KV data page IDs (newest page at the end).</summary>
     private readonly List<uint> _kvPageIds = [];
 
-    /// <summary>Serialises structural mutations: new-page alloc, compaction.</summary>
+    /// <summary>
+    /// Serialises every write to the KV pages. A write reads the page, changes it and writes it
+    /// back, so two of them on the same page would lose one.
+    /// </summary>
     private readonly object _kvWriteLock = new();
 
     /// <summary>First directory page for KV (0 = not yet initialised).</summary>
@@ -51,7 +57,7 @@ public sealed partial class StorageEngine
 
         var directoryPages = ReadKvDirectory(out var mayHaveUnlistedPages);
         var expiredKeys    = new HashSet<string>(StringComparer.Ordinal);
-        WarmUpKvIndex(expiredKeys);
+        _kvIndex = WarmUpKvIndex(expiredKeys);
 
         if (mayHaveUnlistedPages)
             RecoverUnlistedKvPages(directoryPages, expiredKeys);
@@ -90,8 +96,9 @@ public sealed partial class StorageEngine
 
     /// <summary>Indexes the live entries of every data page. Keys whose entry has expired go to
     /// <paramref name="expiredKeys"/>.</summary>
-    private void WarmUpKvIndex(HashSet<string>? expiredKeys = null)
+    private ConcurrentDictionary<string, KvEntryLocation> WarmUpKvIndex(HashSet<string>? expiredKeys = null)
     {
+        var index   = new ConcurrentDictionary<string, KvEntryLocation>(StringComparer.Ordinal);
         var dataBuf = new byte[PageSize];
         long now    = DateTime.UtcNow.Ticks;
         foreach (var pageId in _kvPageIds)
@@ -107,9 +114,10 @@ public sealed partial class StorageEngine
                 if (KvPage.IsExpired(dataView, slot, now))
                     expiredKeys?.Add(key);
                 else
-                    _kvIndex[key] = new KvEntryLocation(pageId, s);
+                    index[key] = new KvEntryLocation(pageId, s);
             }
         }
+        return index;
     }
 
     /// <summary>
@@ -215,39 +223,8 @@ public sealed partial class StorageEngine
 
     /// <summary>
     /// Retrieves the value stored for <paramref name="key"/>, or <c>null</c> if not found / expired.
-    /// Allocation-free on the hot path when the page is in the WAL index (mmap-backed).
     /// </summary>
-    internal byte[]? KvGet(string key)
-    {
-        if (!_kvIndex.TryGetValue(key, out var loc)) return null;
-
-        var buf = new byte[PageSize];
-        ReadPage(loc.PageId, null, buf);
-        ReadOnlySpan<byte> view = buf;
-
-        long now = DateTime.UtcNow.Ticks;
-        var slot = KvPage.SlotAt(view, loc.SlotIndex);
-
-        if (KvPage.IsDeleted(slot))
-        {
-            _kvIndex.TryRemove(key, out _);
-            return null;
-        }
-
-        // Lazy expiry check
-        if (KvPage.HasExpiry(slot))
-        {
-            var exp = KvPage.GetExpiryTicks(view, slot);
-            if (exp > 0 && now > exp)
-            {
-                KvSoftDeleteInPlace(loc.PageId, loc.SlotIndex);
-                _kvIndex.TryRemove(key, out _);
-                return null;
-            }
-        }
-
-        return KvPage.GetValueSpan(view, slot).ToArray();
-    }
+    internal byte[]? KvGet(string key) => KvGetWithExpiry(key).Value;
 
     /// <summary>
     /// Retrieves both the value and the raw expiry timestamp (UTC ticks) for
@@ -256,34 +233,64 @@ public sealed partial class StorageEngine
     /// </summary>
     internal (byte[]? Value, long ExpiryTicks) KvGetWithExpiry(string key)
     {
-        if (!_kvIndex.TryGetValue(key, out var loc)) return (null, 0);
+        byte[]? buf = null;
+        if (!TryReadKvEntry(key, ref buf, out var slotIndex)) return (null, 0);
 
-        var buf = new byte[PageSize];
-        ReadPage(loc.PageId, null, buf);
         ReadOnlySpan<byte> view = buf;
+        var slot = KvPage.SlotAt(view, slotIndex);
+        return (KvPage.GetValueSpan(view, slot).ToArray(), KvPage.GetExpiryTicks(view, slot));
+    }
 
-        long now  = DateTime.UtcNow.Ticks;
-        var  slot = KvPage.SlotAt(view, loc.SlotIndex);
+    /// <summary>
+    /// Reads the page that holds the entry of <paramref name="key"/> into <paramref name="page"/>,
+    /// allocated if null and the key is known. Returns <c>false</c> if the key is absent or has expired; an expired entry is removed.
+    /// <para>
+    /// The first read takes no lock. A concurrent write can move the entry between the lookup in
+    /// the index and the read of the page. The slot then holds a deleted entry or one of another
+    /// key, and the lookup is repeated under the write lock.
+    /// </para>
+    /// </summary>
+    private bool TryReadKvEntry(string key, [NotNullWhen(true)] ref byte[]? page, out ushort slotIndex)
+    {
+        slotIndex = 0;
+        if (!_kvIndex.TryGetValue(key, out var loc)) return false;
 
-        if (KvPage.IsDeleted(slot))
+        page ??= new byte[PageSize];
+        ReadPage(loc.PageId, null, page);
+        slotIndex = loc.SlotIndex;
+        if (HoldsKvEntry(page, slotIndex, key, out var expired) && !expired) return true;
+
+        lock (_kvWriteLock)
         {
+            if (!_kvIndex.TryGetValue(key, out loc)) return false;
+
+            ReadPage(loc.PageId, null, page);
+            slotIndex = loc.SlotIndex;
+            var held = HoldsKvEntry(page, slotIndex, key, out expired);
+            if (held && !expired) return true;
+
+            if (held && !IsReadOnly)
+                KvSoftDeleteInPlace(loc.PageId, slotIndex);
             _kvIndex.TryRemove(key, out _);
-            return (null, 0);
+            return false;
         }
+    }
 
-        long expiryTicks = 0;
-        if (KvPage.HasExpiry(slot))
-        {
-            expiryTicks = KvPage.GetExpiryTicks(view, slot);
-            if (expiryTicks > 0 && now > expiryTicks)
-            {
-                KvSoftDeleteInPlace(loc.PageId, loc.SlotIndex);
-                _kvIndex.TryRemove(key, out _);
-                return (null, 0);
-            }
-        }
+    /// <summary>Whether a slot of a page holds the entry of <paramref name="key"/>, not deleted.</summary>
+    private static bool HoldsKvEntry(ReadOnlySpan<byte> page, ushort slotIndex, string key, out bool expired)
+    {
+        expired = false;
+        if (slotIndex >= KvPage.GetEntryCount(page)) return false;
 
-        return (KvPage.GetValueSpan(view, slot).ToArray(), expiryTicks);
+        var slot = KvPage.SlotAt(page, slotIndex);
+        if (KvPage.IsDeleted(slot)) return false;
+
+        Span<byte> keyUtf8 = stackalloc byte[255]; // KvSet accepts no longer key
+        var length = Encoding.UTF8.GetBytes(key.AsSpan(), keyUtf8);
+        if (!KvPage.GetKeySpan(page, slot).SequenceEqual(keyUtf8[..length])) return false;
+
+        expired = KvPage.IsExpired(page, slot, DateTime.UtcNow.Ticks);
+        return true;
     }
 
     /// <summary>
@@ -343,33 +350,19 @@ public sealed partial class StorageEngine
     /// <summary>Removes a key. Returns <c>true</c> if the key existed.</summary>
     internal bool KvDelete(string key)
     {
-        if (!_kvIndex.TryRemove(key, out var loc)) return false;
-        KvSoftDeleteInPlace(loc.PageId, loc.SlotIndex);
-        return true;
+        lock (_kvWriteLock)
+        {
+            if (!_kvIndex.TryRemove(key, out var loc)) return false;
+            KvSoftDeleteInPlace(loc.PageId, loc.SlotIndex);
+            return true;
+        }
     }
 
     /// <summary>Returns <c>true</c> if the key exists and has not expired.</summary>
     internal bool KvExists(string key)
     {
-        if (!_kvIndex.TryGetValue(key, out var loc)) return false;
-
-        var buf = new byte[PageSize];
-        ReadPage(loc.PageId, null, buf);
-        ReadOnlySpan<byte> existsView = buf;
-        var slot = KvPage.SlotAt(existsView, loc.SlotIndex);
-
-        if (KvPage.IsDeleted(slot)) { _kvIndex.TryRemove(key, out _); return false; }
-        if (KvPage.HasExpiry(slot))
-        {
-            var exp = KvPage.GetExpiryTicks(existsView, slot);
-            if (exp > 0 && DateTime.UtcNow.Ticks > exp)
-            {
-                KvSoftDeleteInPlace(loc.PageId, loc.SlotIndex);
-                _kvIndex.TryRemove(key, out _);
-                return false;
-            }
-        }
-        return true;
+        byte[]? buf = null;
+        return TryReadKvEntry(key, ref buf, out _);
     }
 
     /// <summary>
@@ -378,11 +371,13 @@ public sealed partial class StorageEngine
     /// </summary>
     internal bool KvRefresh(string key, long newExpiryTicks)
     {
-        if (!KvExists(key)) return false;
-        var existing = KvGet(key);
-        if (existing == null) return false;
-        KvSet(key, existing, newExpiryTicks);
-        return true;
+        lock (_kvWriteLock)
+        {
+            var existing = KvGet(key);
+            if (existing == null) return false;
+            KvSet(key, existing, newExpiryTicks);
+            return true;
+        }
     }
 
     /// <summary>
@@ -390,23 +385,13 @@ public sealed partial class StorageEngine
     /// </summary>
     internal IEnumerable<string> KvScanKeys(string prefix = "")
     {
-        long now = DateTime.UtcNow.Ticks;
+        byte[]? buf = null;
         foreach (var key in _kvIndex.Keys)
         {
             if (!string.IsNullOrEmpty(prefix) && !key.StartsWith(prefix, StringComparison.Ordinal))
                 continue;
-            if (!_kvIndex.TryGetValue(key, out var loc)) continue;
-            var buf = new byte[PageSize];
-            ReadPage(loc.PageId, null, buf);
-            ReadOnlySpan<byte> scanView = buf;
-            var slot = KvPage.SlotAt(scanView, loc.SlotIndex);
-            if (KvPage.IsDeleted(slot)) continue;
-            if (KvPage.HasExpiry(slot))
-            {
-                var exp = KvPage.GetExpiryTicks(scanView, slot);
-                if (exp > 0 && now > exp) continue;
-            }
-            yield return key;
+            if (TryReadKvEntry(key, ref buf, out _))
+                yield return key;
         }
     }
 
@@ -433,11 +418,10 @@ public sealed partial class StorageEngine
                 removed += before - after;
                 WritePageImmediate(pageId, buf);
             }
-        }
 
-        // Rebuild index after compaction (slot indices changed)
-        _kvIndex.Clear();
-        WarmUpKvIndex();
+            // Rebuild index after compaction (slot indices changed)
+            _kvIndex = WarmUpKvIndex();
+        }
 
         return removed;
     }
@@ -516,6 +500,7 @@ public sealed partial class StorageEngine
         return dataPageId;
     }
 
+    // Call under _kvWriteLock.
     private void KvSoftDeleteInPlace(uint pageId, ushort slotIndex)
     {
         var buf = new byte[PageSize];
