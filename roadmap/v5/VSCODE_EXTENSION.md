@@ -27,7 +27,7 @@
 - [ ] Second manual trial, with the features added after the first; then merge #358 and #357
 - [ ] Manual trial on Windows
 - [x] Add the repository and `vscode-extension.yml` as a trusted publisher of `EntglDb` on the Marketplace (once, by the owner)
-- [ ] Tag `vscode-v0.1.0`, with the next release of the engine
+- [x] Tag `vscode-v0.1.0`, with engine 5.5.0 (2026-12-27)
 
 ## Known limits
 
