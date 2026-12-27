@@ -6,6 +6,8 @@ public sealed class HostException(string code, string message, Exception? inner 
     public const string Busy = "busy";
     public const string PassphraseRequired = "passphrase_required";
     public const string WrongPassphrase = "wrong_passphrase";
+    public const string MasterKeyRequired = "master_key_required";
+    public const string WrongMasterKey = "wrong_master_key";
     public const string NotBLite = "not_blite";
     public const string NotFound = "not_found";
     public const string NotOpen = "not_open";

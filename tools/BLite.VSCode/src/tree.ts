@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { Database, Databases } from './databases';
+import { Database, Databases, isLocked } from './databases';
 import { CollectionInfo, IndexInfo } from './protocol';
 
 export type Node =
@@ -85,7 +85,8 @@ export class DatabaseTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
                 const { database } = node;
                 const item = new vscode.TreeItem(database.name, Collapsed);
                 item.id = `database:${database.path}`;
-                item.contextValue = `database.${writable}`;
+                const encrypted = database.info?.isEncrypted ? database.remembered ? '.remembered' : '.encrypted' : '';
+                item.contextValue = `database.${writable}${encrypted}`;
                 const busy = database.error?.code === 'busy';
                 item.description = [busy && 'in use', database.readOnly && 'read-only'].filter(Boolean).join(', ');
                 item.iconPath = new vscode.ThemeIcon(database.readOnly ? 'lock' : 'database',
@@ -122,6 +123,7 @@ export class DatabaseTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
             case 'keys': {
                 const item = new vscode.TreeItem('Key-value store', Collapsed);
                 item.id = `keys:${node.database.path}`;
+                item.contextValue = `keys.${writable}`;
                 item.iconPath = new vscode.ThemeIcon('symbol-key');
                 return item;
             }
@@ -130,15 +132,16 @@ export class DatabaseTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
                 item.id = `key:${node.database.path}:${node.key}`;
                 item.contextValue = `key.${writable}`;
                 item.iconPath = new vscode.ThemeIcon('symbol-constant');
-                item.command = { command: 'blite.openKey', title: 'Show Value', arguments: [node] };
+                item.command = { command: 'blite.openKey', title: 'Open Value', arguments: [node] };
                 return item;
             }
             case 'problem': {
                 const { error } = node.database;
                 const busy = error?.code === 'busy';
-                const item = new vscode.TreeItem(busy ? 'In use by another process' : error?.code === 'passphrase_required' ? 'Encrypted: click to unlock' : error?.message ?? 'Not connected', None);
+                const locked = isLocked(error);
+                const item = new vscode.TreeItem(busy ? 'In use by another process' : locked ? 'Encrypted: click to unlock' : error?.message ?? 'Not connected', None);
                 item.description = busy ? 'waiting…' : undefined;
-                item.iconPath = new vscode.ThemeIcon(busy ? 'sync' : error?.code === 'passphrase_required' ? 'lock' : 'warning');
+                item.iconPath = new vscode.ThemeIcon(busy ? 'sync' : locked ? 'lock' : 'warning');
                 item.tooltip = busy
                     ? 'An application has opened the database for itself only. It appears here as soon as the application closes it.\n\nTo use both at the same time, open the database in the application with AllowMultiProcessAccess = true.'
                     : error?.message;

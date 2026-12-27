@@ -1,11 +1,26 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Host, RequestOptions } from './host';
-import { DatabaseInfo, HostError } from './protocol';
+import { DatabaseInfo, HostError, HostErrorCode } from './protocol';
 
 interface SavedDatabase {
     path: string;
     readOnly: boolean;
+    /** The user does not want to be asked about the keychain. */
+    neverRemember?: boolean;
+}
+
+/** What opens an encrypted database, for the error that asks for it. */
+const secretKinds: Partial<Record<HostErrorCode, { name: string; prompt: string; wrong: boolean }>> = {
+    passphrase_required: { name: 'passphrase', prompt: 'Enter its passphrase.', wrong: false },
+    wrong_passphrase: { name: 'passphrase', prompt: 'That passphrase does not open the database. Try again.', wrong: true },
+    master_key_required: { name: 'master key', prompt: 'Enter its master key, in hexadecimal or Base64.', wrong: false },
+    wrong_master_key: { name: 'master key', prompt: 'That key does not open the database. Enter 64 hexadecimal digits, or 44 characters of Base64.', wrong: true },
+};
+
+/** Whether a database is locked: it needs a passphrase or a key that the user has not given. */
+export function isLocked(error: HostError | undefined): boolean {
+    return !!error && !!secretKinds[error.code];
 }
 
 /** A database in the list. It connects on first use. */
@@ -14,11 +29,20 @@ export class Database {
     info: DatabaseInfo | undefined;
     /** Why the last {@link refresh} failed. */
     error: HostError | undefined;
+    /** Whether its passphrase or key is in the system's keychain. */
+    remembered = false;
+    /** The user does not want to be asked about that. */
+    neverRemember = false;
+    /** The passphrase or, for a database that has one, the master key. */
+    private secret: string | undefined;
+    private secretName = 'passphrase';
     private connecting: Promise<DatabaseInfo> | undefined;
 
     constructor(
-        readonly path: string, public readOnly: boolean, private readonly host: Host,
-        private readonly changed: (database: Database) => void, private passphrase?: string) { }
+        readonly path: string, public readOnly: boolean, private readonly host: Host, private readonly keychain: vscode.SecretStorage,
+        private readonly changed: (database: Database) => void, secret?: string) {
+        this.secret = secret;
+    }
 
     get name(): string {
         return path.basename(this.path);
@@ -73,21 +97,71 @@ export class Database {
         this.info = undefined;
     }
 
+    /** Keeps the passphrase or key in the system's keychain, so that it is not asked for again. */
+    async remember(): Promise<void> {
+        if (!this.secret) return;
+        await this.keychain.store(this.keychainKey, this.secret);
+        this.remembered = true;
+        this.neverRemember = false;
+        this.changed(this);
+        vscode.window.setStatusBarMessage(`Saved the ${this.secretName} of ${this.name} in the system keychain`, 4000);
+    }
+
+    async forget(): Promise<void> {
+        await this.keychain.delete(this.keychainKey);
+        this.remembered = false;
+        this.changed(this);
+    }
+
+    private get keychainKey(): string {
+        return `database:${keyOf(this.path)}`;
+    }
+
+    private async offerToRemember(): Promise<void> {
+        const remember = 'Remember';
+        const never = 'Never for This Database';
+        const choice = await vscode.window.showInformationMessage(
+            `Remember the ${this.secretName} of ${this.name} in the system keychain?`, remember, never);
+        if (choice === remember) await this.remember();
+        if (choice === never) {
+            this.neverRemember = true;
+            this.changed(this);
+        }
+    }
+
     private async open(ask: boolean, create: boolean): Promise<DatabaseInfo> {
-        let prompt = `${this.name} is encrypted. Enter its passphrase.`;
+        // One given for a new database, or typed below, is not in the keychain yet.
+        let isNew = create && !!this.secret;
+        let triedKeychain = false;
         for (; ;) {
             try {
                 this.info = await this.host.request<DatabaseInfo>(create ? 'create' : 'open',
-                    { path: this.path, readOnly: this.readOnly, passphrase: this.passphrase });
+                    { path: this.path, readOnly: this.readOnly, passphrase: this.secret });
                 this.error = undefined;
+                if (isNew && this.remembered) await this.remember();
+                else if (isNew && !this.neverRemember) void this.offerToRemember();
                 return this.info;
             } catch (error) {
-                if (!ask || !(error instanceof HostError) || !['passphrase_required', 'wrong_passphrase'].includes(error.code)) throw error;
-                if (error.code === 'wrong_passphrase') prompt = 'That passphrase does not open the database. Try again.';
-                // Kept in memory only, so it is asked for again in the next session.
-                const passphrase = await vscode.window.showInputBox({ title: this.name, prompt, password: true, ignoreFocusOut: true });
-                if (!passphrase) throw new HostError('passphrase_required', `${this.name} is encrypted.`);
-                this.passphrase = passphrase;
+                const kind = error instanceof HostError ? secretKinds[error.code] : undefined;
+                if (!kind) throw error;
+                this.secretName = kind.name;
+                if (!triedKeychain) {
+                    triedKeychain = true;
+                    const saved = await this.keychain.get(this.keychainKey);
+                    this.remembered = saved !== undefined;
+                    if (saved !== undefined && saved !== this.secret) {
+                        this.secret = saved;
+                        continue;
+                    }
+                }
+                this.secret = undefined;
+                if (!ask) throw error;
+                const secret = await vscode.window.showInputBox({
+                    title: this.name, prompt: kind.wrong ? kind.prompt : `${this.name} is encrypted. ${kind.prompt}`, password: true, ignoreFocusOut: true,
+                });
+                if (!secret) throw new HostError(kind.name === 'passphrase' ? 'passphrase_required' : 'master_key_required', `${this.name} is encrypted.`);
+                this.secret = secret.trim() && kind.name === 'master key' ? secret.trim() : secret;
+                isNew = true;
             }
         }
     }
@@ -102,8 +176,12 @@ export class Databases implements vscode.Disposable {
     /** Fires when a database's contents or state change, without one when the list does. */
     readonly onDidChange = this.changeEmitter.event;
 
-    constructor(private readonly host: Host, private readonly state: vscode.Memento) {
-        for (const saved of state.get<SavedDatabase[]>(Databases.key, [])) this.items.set(keyOf(saved.path), this.create(saved.path, saved.readOnly));
+    constructor(private readonly host: Host, private readonly state: vscode.Memento, private readonly keychain: vscode.SecretStorage) {
+        for (const saved of state.get<SavedDatabase[]>(Databases.key, [])) {
+            const database = this.create(saved.path, saved.readOnly);
+            database.neverRemember = !!saved.neverRemember;
+            this.items.set(keyOf(saved.path), database);
+        }
     }
 
     get all(): Database[] {
@@ -115,7 +193,7 @@ export class Databases implements vscode.Disposable {
     }
 
     /** Adds a database once it opens, so that a file that is not one never enters the list. */
-    async open(databasePath: string, readOnly: boolean, create = false, passphrase?: string): Promise<Database> {
+    async open(databasePath: string, readOnly: boolean, create = false, secret?: string): Promise<Database> {
         const existing = this.get(databasePath);
         if (existing) {
             if (existing.readOnly !== readOnly) await existing.setReadOnly(readOnly);
@@ -123,7 +201,7 @@ export class Databases implements vscode.Disposable {
             this.save();
             return existing;
         }
-        const database = this.create(databasePath, readOnly, passphrase);
+        const database = this.create(databasePath, readOnly, secret);
         try {
             await database.connect(true, create);
         } catch (error) {
@@ -137,22 +215,30 @@ export class Databases implements vscode.Disposable {
     }
 
     async remove(database: Database): Promise<void> {
+        await database.forget();
         this.items.delete(keyOf(database.path));
         this.save();
         await database.close();
     }
 
     save(): void {
-        void this.state.update(Databases.key, [...this.items.values()].map(({ path, readOnly }): SavedDatabase => ({ path, readOnly })));
+        this.store();
         this.changeEmitter.fire(undefined);
+    }
+
+    private store(): void {
+        void this.state.update(Databases.key, [...this.items.values()].map(({ path, readOnly, neverRemember }): SavedDatabase => ({ path, readOnly, neverRemember })));
     }
 
     dispose(): void {
         this.changeEmitter.dispose();
     }
 
-    private create(databasePath: string, readOnly: boolean, passphrase?: string): Database {
-        return new Database(databasePath, readOnly, this.host, database => this.changeEmitter.fire(database), passphrase);
+    private create(databasePath: string, readOnly: boolean, secret?: string): Database {
+        return new Database(databasePath, readOnly, this.host, this.keychain, database => {
+            this.store();
+            this.changeEmitter.fire(database);
+        }, secret);
     }
 }
 

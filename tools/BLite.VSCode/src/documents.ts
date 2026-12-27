@@ -21,6 +21,10 @@ interface LoadedFile {
     asStored?: Uint8Array;
     /** Where a new document was stored when it was first saved. */
     storedKey?: string;
+    /** Whether it shows a value that is not text, which cannot be edited. */
+    isBinary?: boolean;
+    /** When a key-value entry is dropped, if ever. */
+    expiresAt?: string;
 }
 
 /** Shows documents as JSON files, so that they are edited and saved like any other file. */
@@ -47,7 +51,7 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         // The path is what the user sees in the tab and the breadcrumbs; the query identifies the document.
         const safe = (text: string) => text.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || '_';
         const folder = address.collection ?? 'key-value';
-        const extension = address.kind === 'keyValue' ? '' : '.json';
+        const extension = address.collection ? '.json' : '';
         return vscode.Uri.from({
             scheme: documentScheme,
             path: `/${safe(databaseName)}/${safe(folder)}/${safe(label)}${extension}`,
@@ -70,6 +74,8 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         const uri = DocumentFiles.uriOf({ database: database.path, key, kind: 'keyValue' }, database.name, key);
         this.files.delete(uri.toString());
         await vscode.window.showTextDocument(uri, { preview: true });
+        const expiresAt = this.files.get(uri.toString())?.expiresAt;
+        if (expiresAt) vscode.window.setStatusBarMessage(`This value expires on ${new Date(expiresAt).toLocaleString()}. Saving it does not change that.`, 8000);
     }
 
     /** Opens an editor for a new document, already marked as unsaved so that saving inserts it. */
@@ -106,7 +112,7 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
     async stat(uri: vscode.Uri): Promise<vscode.FileStat> {
         const file = await this.load(uri);
         const { kind, database } = parse(uri);
-        const readOnly = kind === 'latest' || kind === 'keyValue' || this.databases.get(database)?.readOnly;
+        const readOnly = kind === 'latest' || file.isBinary || this.databases.get(database)?.readOnly;
         return {
             type: vscode.FileType.File, ctime: 0, mtime: file.modified, size: file.content.length,
             permissions: readOnly ? vscode.FilePermission.Readonly : undefined,
@@ -121,6 +127,7 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         const address = parse(uri);
         const file = await this.load(uri);
         const database = this.database(address);
+        if (address.kind === 'keyValue') return await this.writeKeyValue(database, uri, address.key!, file, content);
         const collection = address.collection!;
         const key = file.storedKey ?? (address.kind === 'new' ? undefined : address.key);
         const json = Buffer.from(content).toString('utf8');
@@ -142,6 +149,20 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         this.savedEmitter.fire({ database, collection });
     }
 
+    private async writeKeyValue(database: Database, uri: vscode.Uri, key: string, file: LoadedFile, content: Uint8Array): Promise<void> {
+        const params = { key, text: Buffer.from(content).toString('utf8') };
+        let saved: KeyValueEntry;
+        try {
+            saved = await this.overwriting('value', { database: database.path, key, kind: 'latest' }, database, uri,
+                force => database.request<KeyValueEntry>('kvSet', { ...params, version: force ? undefined : file.version }));
+        } catch (error) {
+            throw fileError(error);
+        }
+        file.content = content;
+        file.modified = Math.max(Date.now(), file.modified + 1);
+        file.version = saved.version;
+    }
+
     /**
      * Shows a saved document as it is in the database, where it may read differently: a new id,
      * dates, field names in lower case. VS Code only reloads a file that changes after the save.
@@ -155,22 +176,30 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         this.fileEmitter.fire([{ type: vscode.FileChangeType.Changed, uri: document.uri }]);
     }
 
-    private async replace(database: Database, uri: vscode.Uri, params: { collection: string; key: string; json: string; version: string | undefined }): Promise<StoredDocument> {
+    private replace(database: Database, uri: vscode.Uri, params: { collection: string; key: string; json: string; version: string | undefined }): Promise<StoredDocument> {
+        const { collection, key } = params;
+        return this.overwriting('document', { database: database.path, collection, key, kind: 'latest' }, database, uri,
+            force => database.request<StoredDocument>('replace', force ? { ...params, version: undefined } : params));
+    }
+
+    /** Saves and, if someone else changed the same thing since, asks what to do. */
+    private async overwriting<T>(what: string, latest: Address, database: Database, uri: vscode.Uri, save: (force: boolean) => Promise<T>): Promise<T> {
         try {
-            return await database.request<StoredDocument>('replace', params);
+            return await save(false);
         } catch (error) {
             if (!(error instanceof HostError && error.code === 'conflict')) throw error;
+            const message = `The ${what} changed in the database after you opened it.`;
             const overwrite = 'Overwrite';
             const compare = 'Compare';
-            const choice = await vscode.window.showWarningMessage('The document changed in the database after you opened it.',
+            const choice = await vscode.window.showWarningMessage(message,
                 { modal: true, detail: 'Overwrite it with your version, or compare the two first.' }, overwrite, compare);
-            if (choice === overwrite) return await database.request<StoredDocument>('replace', { ...params, version: undefined });
+            if (choice === overwrite) return await save(true);
             if (choice === compare) {
-                const latest = DocumentFiles.uriOf({ database: database.path, collection: params.collection, key: params.key, kind: 'latest' }, database.name, 'latest');
-                this.files.delete(latest.toString());
-                void vscode.commands.executeCommand('vscode.diff', latest, uri, 'In the database ↔ Yours');
+                const stored = DocumentFiles.uriOf(latest, database.name, 'latest');
+                this.files.delete(stored.toString());
+                void vscode.commands.executeCommand('vscode.diff', stored, uri, 'In the database ↔ Yours');
             }
-            throw new HostError('conflict', 'The document changed in the database after you opened it.');
+            throw new HostError('conflict', message);
         }
     }
 
@@ -188,10 +217,13 @@ export class DocumentFiles implements vscode.FileSystemProvider, vscode.Disposab
         try {
             const database = this.database(address);
             const file = known ?? { content: new Uint8Array(), version: '', modified: 0 };
-            if (address.kind === 'keyValue') {
+            // A key-value entry is the only thing outside a collection.
+            if (!address.collection) {
                 const entry = await database.request<KeyValueEntry>('kvGet', { key: address.key });
                 const text = entry.isBinary ? `Binary value, ${entry.size} bytes, in hexadecimal:\n\n${entry.text.replace(/(.{64})/g, '$1\n')}\n` : entry.text;
-                this.store(uri, file, { id: entry.key, version: 'loaded', json: text });
+                this.store(uri, file, { id: entry.key, version: entry.version, json: text });
+                file.isBinary = entry.isBinary;
+                file.expiresAt = entry.expiresAt;
             } else {
                 this.store(uri, file, await database.request<StoredDocument>('read', { collection: address.collection, key: file.storedKey ?? address.key }));
             }

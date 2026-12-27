@@ -23,10 +23,15 @@ public sealed class DatabaseConnection : IAsyncDisposable
     // "BLCE", as AesGcmCryptoProvider writes it (little-endian) at the start of encrypted files.
     private const uint EncryptedMagic = 0x424C4345;
 
+    // Where that header tells how the key is made, and the value for a key given as such.
+    private const int KeyDerivationOffset = 6;
+    private const byte MasterKeyDerivation = 2;
+
     private static readonly TimeSpan s_busyRetryDelay = TimeSpan.FromMilliseconds(100);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Timer _idleTimer;
+    // The passphrase or, for a database that has one, the master key as text.
     private readonly string? _passphrase;
     private readonly DatabaseSnapshot? _snapshot;
     private BLiteEngine? _engine;
@@ -200,7 +205,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
         if (!File.Exists(path))
             throw new HostException(HostException.NotFound, $"The file '{path}' does not exist.");
 
-        var header = new byte[4];
+        var header = new byte[8];
         using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
         var firstWord = BinaryPrimitives.ReadUInt32LittleEndian(header);
@@ -208,6 +213,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
         IsEncrypted = firstWord == EncryptedMagic;
         if (IsEncrypted)
         {
+            if (header[KeyDerivationOffset] == MasterKeyDerivation) return OpenWithMasterKey(path, name);
             if (string.IsNullOrEmpty(_passphrase))
                 throw new HostException(HostException.PassphraseRequired, $"'{name}' is encrypted.");
             try
@@ -218,7 +224,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
             catch (CryptographicException ex)
             {
                 throw new HostException(HostException.WrongPassphrase,
-                    $"'{name}' cannot be decrypted with this passphrase. Databases encrypted with a master key are not supported yet.", ex);
+                    $"'{name}' cannot be decrypted with this passphrase.", ex);
             }
         }
 
@@ -229,6 +235,50 @@ public sealed class DatabaseConnection : IAsyncDisposable
 
         var walPath = config.WalPath ?? System.IO.Path.ChangeExtension(path, ".wal");
         return new BLiteEngine(path, config with { AllowMultiProcessAccess = IsShared(walPath) });
+    }
+
+    private BLiteEngine OpenWithMasterKey(string path, string name)
+    {
+        if (string.IsNullOrEmpty(_passphrase))
+            throw new HostException(HostException.MasterKeyRequired, $"'{name}' is encrypted with a master key.");
+        var key = ParseMasterKey(_passphrase)
+            ?? throw new HostException(HostException.WrongMasterKey, "A master key is 32 bytes: 64 hexadecimal digits, or 44 characters of Base64.");
+        try
+        {
+            return new BLiteEngine(path, CryptoOptions.FromMasterKey(key), baseConfig: DetectEncryptedPages(path) with
+            {
+                AllowMultiProcessAccess = IsShared(PageFileConfig.Server(path).WalPath!),
+            });
+        }
+        catch (CryptographicException ex)
+        {
+            throw new HostException(HostException.WrongMasterKey, $"'{name}' cannot be decrypted with this key.", ex);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    /// <summary>
+    /// The page size of an encrypted file. Its pages cannot be read without the key, but each of
+    /// them is longer than a plain one, so the length of the file only fits the right size.
+    /// </summary>
+    private static PageFileConfig DetectEncryptedPages(string path)
+    {
+        using var crypto = new AesGcmCryptoProvider(new CryptoOptions("unused"));
+        var length = new FileInfo(path).Length - crypto.FileHeaderSize;
+        PageFileConfig[] sizes = [PageFileConfig.Default, PageFileConfig.Small, PageFileConfig.Large];
+        return sizes.FirstOrDefault(config => length % (config.PageSize + crypto.PageOverhead) == 0, PageFileConfig.Default);
+    }
+
+    private static byte[]? ParseMasterKey(string text)
+    {
+        const int size = 32;
+        text = text.Trim();
+        if (text.Length == size * 2 && text.All(char.IsAsciiHexDigit)) return Convert.FromHexString(text);
+        var key = new byte[size + 3];
+        return Convert.TryFromBase64String(text, key, out var length) && length == size ? key[..size] : null;
     }
 
     /// <summary>

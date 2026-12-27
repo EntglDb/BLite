@@ -5,6 +5,7 @@ using System.Text.Json;
 using BLite.Bson;
 using BLite.Core;
 using BLite.Core.Indexing;
+using BLite.Core.KeyValue;
 using BLite.Core.Query.Blql;
 
 namespace BLite.VSCode.Host;
@@ -381,7 +382,10 @@ public static partial class Operations
         => document.TryGetId(out var id) ? DocumentKey.Format(id) : throw new HostException(HostException.Invalid, "The document has no id.");
 
     private static string GetVersion(BsonDocument document)
-        => Convert.ToHexString(SHA256.HashData(document.RawData.Span)[..12]);
+        => GetVersion(document.RawData.Span);
+
+    private static string GetVersion(ReadOnlySpan<byte> content)
+        => Convert.ToHexString(SHA256.HashData(content)[..12]);
 
     // ── Import and export ────────────────────────────────────────────────────
 
@@ -535,18 +539,72 @@ public static partial class Operations
 
     public static KeyValueEntry GetKeyValue(BLiteEngine engine, string key)
     {
-        var value = engine.KvStore.Get(key)
-            ?? throw new HostException(HostException.NotFound, $"The key '{key}' does not exist any more. It may have expired.");
+        var (value, expiry) = ReadKeyValue(engine, key);
+        DateTime? expiresAt = expiry > 0 ? new DateTime(expiry, DateTimeKind.Utc) : null;
+        return IsText(value, out var text)
+            ? new KeyValueEntry(key, value.Length, text, false, GetVersion(value), expiresAt)
+            : new KeyValueEntry(key, value.Length, Convert.ToHexString(value), true, GetVersion(value), expiresAt);
+    }
+
+    /// <summary>Adds an entry, which must not exist.</summary>
+    public static KeyValueEntry CreateKeyValue(BLiteEngine engine, string key, string text)
+    {
+        if (key == "" || Encoding.UTF8.GetByteCount(key) > 255) throw new HostException(HostException.Invalid, "A key has 1 to 255 bytes.");
+        if (engine.KvStore.Exists(key)) throw new HostException(HostException.Invalid, $"The key '{key}' already exists.");
+        StoreKeyValue(engine, key, text, null);
+        return GetKeyValue(engine, key);
+    }
+
+    /// <summary>Changes a text and leaves the time it expires at as it is.</summary>
+    /// <param name="version">The version the edit started from; <c>null</c> overwrites whatever is there.</param>
+    public static KeyValueEntry SetKeyValue(BLiteEngine engine, string key, string text, string? version)
+    {
+        var (value, expiry) = ReadKeyValue(engine, key);
+        if (version != null && version != GetVersion(value))
+            throw new HostException(HostException.Conflict, "The value was changed by someone else after it was loaded.");
+        if (!IsText(value, out _)) throw new HostException(HostException.Invalid, "A binary value cannot be edited as text.");
+        TimeSpan? remaining = expiry > 0 ? new DateTime(expiry, DateTimeKind.Utc) - DateTime.UtcNow : null;
+        // Setting it now without a time would keep it for ever.
+        if (remaining <= TimeSpan.Zero) throw KeyNotFound(key);
+        StoreKeyValue(engine, key, text, remaining);
+        return GetKeyValue(engine, key);
+    }
+
+    private static void StoreKeyValue(BLiteEngine engine, string key, string text, TimeSpan? remaining)
+    {
+        var value = Encoding.UTF8.GetBytes(text);
         try
         {
-            var text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(value);
-            if (!text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')))
-                return new KeyValueEntry(key, value.Length, text, false);
+            engine.KvStore.Set(key, value, remaining);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new HostException(HostException.Invalid,
+                $"The value is too large ({value.Length:N0} bytes): it has to fit one page of the database, which is 16 KB by default.", ex);
+        }
+    }
+
+    private static (byte[] Value, long ExpiryTicks) ReadKeyValue(BLiteEngine engine, string key)
+    {
+        var (value, expiry) = ((BLiteKvStore)engine.KvStore).GetWithExpiry(key);
+        return (value ?? throw KeyNotFound(key), expiry);
+    }
+
+    private static HostException KeyNotFound(string key)
+        => new(HostException.NotFound, $"The key '{key}' does not exist any more. It may have expired.");
+
+    private static bool IsText(byte[] value, out string text)
+    {
+        try
+        {
+            text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(value);
+            return !text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'));
         }
         catch (DecoderFallbackException)
         {
+            text = "";
+            return false;
         }
-        return new KeyValueEntry(key, value.Length, Convert.ToHexString(value), true);
     }
 
     public static void DeleteKeyValue(BLiteEngine engine, string key) => engine.KvStore.Delete(key);

@@ -169,6 +169,68 @@ public sealed class HostServerTests : IAsyncLifetime
         Assert.Single((await QueryAsync())["rows"]!.AsArray());
     }
 
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(16384)]
+    [InlineData(32768)]
+    public async Task Open_WithAMasterKey(int pageSize)
+    {
+        var key = Enumerable.Range(1, 32).Select(i => (byte)(i * 7)).ToArray();
+        using (var engine = new BLiteEngine(_path, CryptoOptions.FromMasterKey(key), baseConfig: PageFileConfig.Default with { PageSize = pageSize }))
+        {
+            var people = engine.GetOrCreateCollection("people");
+            await people.InsertAsync(people.CreateDocument(["name"], b => b.AddString("name", "Ada")));
+        }
+
+        Assert.Equal("master_key_required", await _client.FailAsync("open", new { path = _path }));
+        Assert.Equal("wrong_master_key", await _client.FailAsync("open", new { path = _path, passphrase = "not a key" }));
+        Assert.Equal("wrong_master_key", await _client.FailAsync("open", new { path = _path, passphrase = new string('0', 64) }));
+        foreach (var text in new[] { Convert.ToHexString(key), Convert.ToBase64String(key) })
+            foreach (var readOnly in new[] { true, false })
+            {
+                var info = await _client.SendAsync("open", new { path = _path, passphrase = text, readOnly });
+                Assert.True((bool)info["isEncrypted"]!);
+                Assert.Single((await QueryAsync())["rows"]!.AsArray());
+            }
+        await _client.SendAsync("insert", new { path = _path, collection = "people", json = """{"name": "Grace"}""" });
+        await CloseAsync();
+        using var reopened = new BLiteEngine(_path, CryptoOptions.FromMasterKey(key), baseConfig: PageFileConfig.Default with { PageSize = pageSize });
+        Assert.Equal(2, await reopened.GetOrCreateCollection("people").CountAsync());
+    }
+
+    // An application that stopped leaves committed work in the log, which opening replays.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Open_WithTheWrongSecret_LosesNothing(bool masterKey)
+    {
+        var key = Enumerable.Repeat((byte)7, 32).ToArray();
+        CryptoOptions Secret() => masterKey ? CryptoOptions.FromMasterKey(key) : new CryptoOptions("secret");
+        var source = File_("source/test.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        using (var engine = new BLiteEngine(source, Secret(), baseConfig: PageFileConfig.Default with { AllowMultiProcessAccess = true }))
+        {
+            var people = engine.GetOrCreateCollection("people");
+            await people.InsertAsync(people.CreateDocument(["name"], b => b.AddString("name", "Ada")));
+            await engine.CommitAsync();
+            foreach (var file in Directory.EnumerateFiles(Path.GetDirectoryName(source)!, "*", SearchOption.AllDirectories))
+            {
+                if (file.EndsWith("-shm")) continue;
+                var copy = Path.Combine(_directory, Path.GetRelativePath(Path.GetDirectoryName(source)!, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var output = File.Create(copy);
+                await input.CopyToAsync(output);
+            }
+        }
+        var path = File_("test.db");
+        Assert.NotEqual(0, new FileInfo(File_(masterKey ? "wal/test.wal" : "test.wal")).Length);
+
+        await _client.FailAsync("open", new { path, passphrase = masterKey ? new string('0', 64) : "wrong" });
+        await _client.SendAsync("open", new { path, passphrase = masterKey ? Convert.ToHexString(key) : "secret" });
+        Assert.Equal(1, (int)await _client.SendAsync("count", new { path, collection = "people" }));
+    }
+
     [Fact]
     public async Task Open_ServerLayout()
     {
@@ -594,6 +656,38 @@ public sealed class HostServerTests : IAsyncLifetime
         Assert.Equal("00FF", (string)(await _client.SendAsync("kvGet", new { path = _path, key = "binary" }))["text"]!);
         await _client.SendAsync("kvDelete", new { path = _path, key = "text" });
         Assert.Equal("not_found", await _client.FailAsync("kvGet", new { path = _path, key = "text" }));
+    }
+
+    [Fact]
+    public async Task KeyValueStore_ChangesAValueAndKeepsItsExpiry()
+    {
+        using (var engine = new BLiteEngine(_path))
+        {
+            engine.KvStore.Set("session", "one"u8, TimeSpan.FromHours(1));
+            engine.KvStore.Set("binary", [0, 255]);
+        }
+        await OpenAsync();
+        Task<JsonNode> Get(string key) => _client.SendAsync("kvGet", new { path = _path, key });
+        var before = await Get("session");
+        var expiresAt = (DateTime)before["expiresAt"]!;
+        Assert.InRange(expiresAt, DateTime.UtcNow.AddMinutes(58), DateTime.UtcNow.AddHours(1));
+
+        var after = await _client.SendAsync("kvSet", new { path = _path, key = "session", text = "two", version = (string)before["version"]! });
+        Assert.Equal("two", (string)after["text"]!);
+        Assert.InRange((DateTime)after["expiresAt"]! - expiresAt, TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(1));
+        Assert.Equal("conflict", await _client.FailAsync("kvSet", new { path = _path, key = "session", text = "three", version = (string)before["version"]! }));
+        Assert.Equal("invalid", await _client.FailAsync("kvSet", new { path = _path, key = "session", text = new string('x', 20_000) }));
+        Assert.Equal("two", (string)(await Get("session"))["text"]!);
+        Assert.Equal("invalid", await _client.FailAsync("kvSet", new { path = _path, key = "binary", text = "text" }));
+        Assert.Equal("not_found", await _client.FailAsync("kvSet", new { path = _path, key = "missing", text = "text" }));
+
+        var created = await _client.SendAsync("kvCreate", new { path = _path, key = "new", text = "" });
+        Assert.Null(created["expiresAt"]);
+        Assert.Equal("invalid", await _client.FailAsync("kvCreate", new { path = _path, key = "new", text = "again" }));
+        Assert.Equal("", (string)(await Get("new"))["text"]!);
+
+        await OpenAsync(readOnly: true);
+        Assert.Equal("read_only", await _client.FailAsync("kvSet", new { path = _path, key = "new", text = "text" }));
     }
 
     private Task CloseAsync() => _client.SendAsync("close", new { path = _path });

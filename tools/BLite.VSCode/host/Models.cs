@@ -31,7 +31,8 @@ public sealed record StoredDocument(string Id, string Version, string Json);
 
 public sealed record ImportResult(long Inserted, long Replaced);
 
-public sealed record KeyValueEntry(string Key, int Size, string Text, bool IsBinary);
+/// <param name="ExpiresAt">When the entry is dropped, if ever; changing the value does not change it.</param>
+public sealed record KeyValueEntry(string Key, int Size, string Text, bool IsBinary, string Version, DateTime? ExpiresAt);
 
 /// <param name="UndoId">What to undo the change by; missing if it is too large.</param>
 /// <param name="IsCancelled">Whether it was cancelled after changing <paramref name="Count"/> documents.</param>

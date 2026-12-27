@@ -10,7 +10,7 @@ import { DatabaseTree, Node } from './tree';
 export function activate(context: vscode.ExtensionContext) {
     const log = vscode.window.createOutputChannel('BLite', { log: true });
     const host = new Host(context.extensionPath, log);
-    const databases = new Databases(host, context.workspaceState);
+    const databases = new Databases(host, context.workspaceState, context.secrets);
     const documents = new DocumentFiles(databases);
     const commands = new Commands(databases, documents);
     const grids = commands.grids = new Grids(context.extensionUri, databases, documents, commands);
@@ -38,6 +38,8 @@ export function activate(context: vscode.ExtensionContext) {
         register('closeDatabase', node => commands.closeDatabase(node)),
         register('makeWritable', node => commands.setReadOnly(node, false)),
         register('makeReadOnly', node => commands.setReadOnly(node, true)),
+        register('rememberPassphrase', (node: Node) => node.database.remember()),
+        register('forgetPassphrase', (node: Node) => node.database.forget()),
         register('backup', node => commands.backup(node)),
         register('vacuum', node => commands.vacuum(node)),
         register('copyPath', (node: Node) => vscode.env.clipboard.writeText(node.database.path)),
@@ -54,6 +56,7 @@ export function activate(context: vscode.ExtensionContext) {
         register('createIndex', node => commands.createIndex(node)),
         register('dropIndex', node => commands.dropIndex(node)),
         register('openKey', (node: Extract<Node, { kind: 'key' }>) => documents.openKeyValue(node.database, node.key)),
+        register('newKey', node => commands.newKey(node)),
         register('deleteKey', node => commands.deleteKey(node)),
         register('showLog', () => log.show()),
 

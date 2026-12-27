@@ -129,7 +129,7 @@ function showFailure(code: string, message: string): void {
         const since = loadedAt ? ` Showing the documents loaded at ${loadedAt.toLocaleTimeString()}.` : '';
         showMessage(`${message}${since} Waiting for it to close…`, true);
         retryTimer = window.setTimeout(() => load(true), busyRetryDelay);
-    } else if (code === 'passphrase_required') {
+    } else if (code === 'passphrase_required' || code === 'master_key_required') {
         showMessage(message, true, { label: 'Unlock', run: () => vscode.postMessage({ type: 'run', command: 'unlock' }) });
     } else if (code === 'invalid') {
         showFilterProblem(message);

@@ -152,6 +152,16 @@
         "icon": "$(lock)"
       },
       {
+        "command": "blite.rememberPassphrase",
+        "title": "Remember Passphrase",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.forgetPassphrase",
+        "title": "Forget Passphrase",
+        "category": "BLite"
+      },
+      {
         "command": "blite.createCollection",
         "title": "New Collection...",
         "category": "BLite",
@@ -207,8 +217,14 @@
       },
       {
         "command": "blite.openKey",
-        "title": "Show Value",
+        "title": "Open Value",
         "category": "BLite"
+      },
+      {
+        "command": "blite.newKey",
+        "title": "New Key...",
+        "category": "BLite",
+        "icon": "$(add)"
       },
       {
         "command": "blite.deleteKey",
@@ -496,6 +512,18 @@
         {
           "command": "blite.generateClass",
           "when": "false"
+        },
+        {
+          "command": "blite.newKey",
+          "when": "false"
+        },
+        {
+          "command": "blite.rememberPassphrase",
+          "when": "false"
+        },
+        {
+          "command": "blite.forgetPassphrase",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -528,7 +556,7 @@
       "view/item/context": [
         {
           "command": "blite.createCollection",
-          "when": "view == blite.databases && viewItem == database.writable",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
           "group": "inline@1"
         },
         {
@@ -538,12 +566,12 @@
         },
         {
           "command": "blite.createCollection",
-          "when": "view == blite.databases && viewItem == database.writable",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
           "group": "1_new@1"
         },
         {
           "command": "blite.import",
-          "when": "view == blite.databases && viewItem == database.writable",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
           "group": "1_new@2"
         },
         {
@@ -553,17 +581,17 @@
         },
         {
           "command": "blite.vacuum",
-          "when": "view == blite.databases && viewItem == database.writable",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
           "group": "3_maintain@2"
         },
         {
           "command": "blite.makeReadOnly",
-          "when": "view == blite.databases && viewItem == database.writable",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
           "group": "4_mode"
         },
         {
           "command": "blite.makeWritable",
-          "when": "view == blite.databases && viewItem == database.readOnly",
+          "when": "view == blite.databases && viewItem =~ /^database\\.readOnly\\b/",
           "group": "4_mode"
         },
         {
@@ -645,6 +673,36 @@
           "command": "blite.deleteKey",
           "when": "view == blite.databases && viewItem == key.writable",
           "group": "9_delete"
+        },
+        {
+          "command": "blite.newKey",
+          "when": "view == blite.databases && viewItem =~ /^database\\.writable\\b/",
+          "group": "1_new@3"
+        },
+        {
+          "command": "blite.newKey",
+          "when": "view == blite.databases && viewItem == keys.writable",
+          "group": "inline"
+        },
+        {
+          "command": "blite.newKey",
+          "when": "view == blite.databases && viewItem == keys.writable",
+          "group": "1_new"
+        },
+        {
+          "command": "blite.openKey",
+          "when": "view == blite.databases && viewItem =~ /^key\\b/",
+          "group": "1_open"
+        },
+        {
+          "command": "blite.rememberPassphrase",
+          "when": "view == blite.databases && viewItem =~ /^database\\..*\\.encrypted$/",
+          "group": "4_mode@2"
+        },
+        {
+          "command": "blite.forgetPassphrase",
+          "when": "view == blite.databases && viewItem =~ /^database\\..*\\.remembered$/",
+          "group": "4_mode@2"
         }
       ],
       "explorer/context": [

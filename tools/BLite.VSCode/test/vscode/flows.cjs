@@ -118,16 +118,21 @@ exports.tests = {
         await answering([['input', 'places']], () => commands.createCollection({ kind: 'database', database }));
         await database.request('insert', { collection: 'places', json: '{"name": "Rome", "at": [41.9, 12.5]}' });
 
+        let picker;
+        const { createQuickPick } = vscode.window;
+        vscode.window.createQuickPick = () => picker = createQuickPick();
         const create = async (field, answers) => {
+            picker = undefined;
             const done = answering(answers, () => commands.createIndex(collection(database, 'places')));
-            // The list of fields is a real one: choose from it with the keyboard's commands.
-            await new Promise(resolve => setTimeout(resolve, 700));
+            // The list of fields is a real one: choose from it with the keyboard's commands, once it is there.
+            await waitFor('the list of fields', () => picker?.activeItems.length);
             for (let i = 0; i < field; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
             await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
             await done;
         };
         await create(0, [['pick', 'Unique values']]);
         await create(1, [['pick', 'Location search']]);
+        vscode.window.createQuickPick = createQuickPick;
         const { indexes } = collection(database, 'places').collection;
         assert.deepEqual(indexes.map(index => [index.field, index.type, index.isUnique]).sort(), [['at', 'Spatial', false], ['name', 'BTree', true]]);
 
@@ -257,10 +262,53 @@ exports.tests = {
 
         const open = () => commands.openFile(vscode.Uri.file(beside('secret.db')), false);
         await assert.rejects(answering([['input', undefined]], open), { code: 'passphrase_required' });
-        await answering([['input', 'wrong'], ['input', 'open sesame']], open);
+        const [offer] = await answering([['input', 'wrong'], ['input', 'open sesame'], ['message', 'Remember']], open);
+        assert.match(offer, /^Remember the passphrase of secret.db/);
         database = databases.get(beside('secret.db'));
         assert.deepEqual(database.info.collections.map(({ name }) => name), ['notes']);
+
+        // As in a new session, where only the keychain knows it.
+        await waitFor('the keychain', () => database.remembered);
+        const reconnect = async answers => {
+            database.info = undefined;
+            database.secret = undefined;
+            await answering(answers, () => database.connect(true));
+            assert.equal(database.info.collections.length, 1);
+        };
+        await reconnect([]);
+        await vscode.commands.executeCommand('blite.forgetPassphrase', { kind: 'database', database });
+        await reconnect([['input', 'open sesame'], ['message', 'Never for This Database']]);
+        await waitFor('the choice', () => database.neverRemember);
+        await reconnect([['input', 'open sesame']]);
+        assert.ok(!database.remembered);
         await commands.closeDatabase({ kind: 'database', database });
+    },
+
+    async 'adds, changes and deletes a key-value entry'({ databases, commands, tree }) {
+        const database = databases.get(file);
+        const read = () => database.request('kvGet', { key: 'greeting' });
+        await answering([['input', 'greeting']], () => commands.newKey({ kind: 'database', database }));
+        const edit = async text => {
+            const { document } = vscode.window.activeTextEditor;
+            const change = new vscode.WorkspaceEdit();
+            change.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
+            await vscode.workspace.applyEdit(change);
+            return await document.save();
+        };
+        assert.ok(await edit('hello'));
+        assert.equal((await read()).text, 'hello');
+        assert.ok(await edit('hello again'));
+
+        await database.request('kvSet', { key: 'greeting', text: 'from someone else' });
+        await answering([['message', 'Overwrite']], () => edit('mine'));
+        assert.equal((await read()).text, 'mine');
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+
+        const children = await tree.getChildren({ kind: 'database', database });
+        const keys = children.find(({ kind }) => kind === 'keys');
+        const [key] = await tree.getChildren(keys);
+        await answering([['message', 'Delete Key']], () => commands.deleteKey(key));
+        assert.equal(database.info.keyCount, 0);
     },
 
     async 'refuses files that are not databases'({ commands, databases }) {

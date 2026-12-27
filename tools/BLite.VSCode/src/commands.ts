@@ -330,6 +330,18 @@ export class Commands implements GridActions {
 
     // ── Key-value store ──────────────────────────────────────────────────────
 
+    async newKey({ database }: Node): Promise<void> {
+        const existing = new Set(await database.request<string[]>('kvList'));
+        const key = await vscode.window.showInputBox({
+            title: 'New Key', prompt: 'Name of the key', validateInput: text =>
+                !text ? 'Enter a name.' : existing.has(text) ? 'This key already exists.' : Buffer.byteLength(text) > 255 ? 'A key has at most 255 bytes.' : undefined,
+        });
+        if (!key) return;
+        await database.request('kvCreate', { key, text: '' });
+        await database.refresh();
+        await this.documents.openKeyValue(database, key);
+    }
+
     async deleteKey({ database, key }: NodeOf<'key'>): Promise<void> {
         if (!await confirm(`Delete the key ${key}?`, 'This cannot be undone.', 'Delete Key')) return;
         await database.request('kvDelete', { key });

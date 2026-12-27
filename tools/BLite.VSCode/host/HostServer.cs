@@ -216,6 +216,10 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
                 });
             case "dropIndex":
                 return await ReadAsync(engine => { Operations.DropIndex(engine, p.RequiredCollection, p.RequiredName); return Done; });
+            case "kvCreate":
+                return await ReadAsync(engine => Operations.CreateKeyValue(engine, p.RequiredKey, p.Text ?? ""));
+            case "kvSet":
+                return await ReadAsync(engine => Operations.SetKeyValue(engine, p.RequiredKey, p.Text ?? "", p.Version));
             case "kvDelete":
                 return await ReadAsync(engine => { Operations.DeleteKeyValue(engine, p.RequiredKey); return Done; });
             case "vacuum":

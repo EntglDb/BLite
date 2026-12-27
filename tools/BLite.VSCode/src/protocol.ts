@@ -93,10 +93,13 @@ export interface KeyValueEntry {
     size: number;
     text: string;
     isBinary: boolean;
+    version: string;
+    /** When the entry is dropped, if ever. */
+    expiresAt?: string;
 }
 
 export type HostErrorCode =
-    | 'busy' | 'passphrase_required' | 'wrong_passphrase' | 'not_blite' | 'not_found' | 'not_open'
+    | 'busy' | 'passphrase_required' | 'wrong_passphrase' | 'master_key_required' | 'wrong_master_key' | 'not_blite' | 'not_found' | 'not_open'
     | 'read_only' | 'conflict' | 'invalid' | 'cancelled' | 'bad_request' | 'error' | 'host';
 
 export class HostError extends Error {

@@ -29,7 +29,7 @@ try {
     const child = spawn(code, [
         `--extensionDevelopmentPath=${extension}`, `--extensionTestsPath=${path.join(extension, 'test/vscode/suite.cjs')}`,
         `--user-data-dir=${path.join(folder, 'profile')}`, `--extensions-dir=${path.join(folder, 'extensions')}`,
-        '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-telemetry',
+        '--disable-workspace-trust', '--use-inmemory-secretstorage', '--skip-welcome', '--skip-release-notes', '--disable-updates', '--disable-telemetry',
         ...process.argv.slice(2),
     ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...environment, BLITE_TEST_DATABASE: database, BLITE_TEST_RESULTS: results } });
     // VS Code's own log would bury the results; it is printed only if there are none.
