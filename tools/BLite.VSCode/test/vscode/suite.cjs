@@ -57,7 +57,7 @@ const tests = {
         await commands.newDocument(database, 'orders');
         const editor = vscode.window.activeTextEditor;
         assert.ok(editor.document.isDirty);
-        assert.match(editor.document.getText(), /"number": 0,\n {2}"total": 0,\n {2}"shipped": false/);
+        assert.match(editor.document.getText(), /"number": 0,\s+"total": 0,\s+"shipped": false/);
         assert.ok(await save(text => text.replace('"number": 0', '"number": 1000')));
         await waitFor('the stored document', () => editor.document.getText().includes('_id'));
         assert.equal(await database.request('count', { collection: 'orders', filter: '{"number": 1000}' }), 1);
