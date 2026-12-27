@@ -82,14 +82,14 @@ Offset  Size       Field
 0       4          Document size
 4       1          0xCB
 5       1          Count (u8)
-6       2          FirstId (u16): id of the first element of the document
+6       2          FirstId (u16): lowest id the table covers
 8       2 × Count  Offsets (u16)
 ...                Elements
 ```
 
 Offset number *i* is for the field with id `FirstId + i`. It counts from the start of the document (offset 0 above) to the type byte of the element. `0xFFFF` means that the table does not know the field: it may be absent, or lie beyond the first 64 KB.
 
-The table only makes it faster to find one field. It does not list every field: a field whose id is lower than `FirstId`, or not lower than `FirstId + Count`, is not in it. To know whether such a field exists, or to read the whole document, skip the table (8 + 2 × Count bytes from the start) and read the elements in order.
+Up to 5.4 `FirstId` was always the id of the first element of the document. Now it is the id from which the table covers the most fields, so do not take it for the first element. The table only makes it faster to find one field. It does not list every field: a field whose id is lower than `FirstId`, or not lower than `FirstId + Count`, is not in it. To know whether such a field exists, or to read the whole document, skip the table (8 + 2 × Count bytes from the start) and read the elements in order.
 
 Typed collections write the table in root documents. Nested documents, arrays, and documents of schema-less collections do not have one. A reader must accept both forms.
 
@@ -146,7 +146,9 @@ The element does not say that the value was one of these types. A reader in anot
 | `TimeOnly` | Int64, units of 100 ns since midnight                  |
 | `DateOnly` | Int32, days since 0001-01-01                           |
 | `float`    | Double                                                 |
-| `byte`     | Int32                                                  |
+| `byte`, `sbyte`, `short`, `ushort` | Int32                          |
+| `uint`     | Int64                                                  |
+| `ulong`    | Int64 with the same 64 bits: from 2⁶³ up it is negative |
 | `enum`     | Int32, or Int64 if the enum is a `long` or `ulong`     |
 
 ### Reserved Fields

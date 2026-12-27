@@ -38,6 +38,20 @@ public sealed class FormatSpecTests : IDisposable
         Check(_dir);
     }
 
+    /// <summary>The sample files have a single directory page.</summary>
+    [Fact]
+    public async Task Reader_written_from_the_spec_follows_a_key_value_directory_of_several_pages()
+    {
+        using (var engine = new BLiteEngine(Path.Combine(_dir, "data.db"), PageFileConfig.Small))
+        {
+            // One data page per value: a directory page of 8 KB lists about 400.
+            for (var i = 0; i < 900; i++) engine.KvStore.Set($"k{i}", new byte[5000]);
+            await engine.CheckpointAsync();
+        }
+        var db = new SpecReader(Path.Combine(_dir, "data.db"));
+        Assert.Equal(Enumerable.Range(0, 900).Select(i => $"k{i}").Order(), db.KeyValues().Select(p => p.Key).Order());
+    }
+
     /// <summary>The engine still reads the committed files.</summary>
     [Theory, MemberData(nameof(Cases))]
     public async Task Engine_reads_the_committed_file(string name)
