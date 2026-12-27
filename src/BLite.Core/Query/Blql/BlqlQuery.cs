@@ -305,7 +305,7 @@ public sealed class BlqlQuery
                         ct.ThrowIfCancellationRequested();
                         if (!filterRef.Matches(doc)) continue;
                         if (sortInMemory != null
-                            || (doc.TryGetValue(sortKey.Field, out var sortValue) && sortValue.Type == BsonType.ObjectId))
+                            || (sortKey.Path.TryGetValue(doc, out var sortValue) && sortValue.Type == BsonType.ObjectId))
                         {
                             (sortInMemory ??= new List<BsonDocument>()).Add(doc);
                             continue;

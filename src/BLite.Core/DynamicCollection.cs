@@ -12,6 +12,7 @@ using BLite.Core.CDC;
 using BLite.Core.Collections;
 using BLite.Core.Indexing;
 using BLite.Core.Indexing.Internal;
+using BLite.Core.Query;
 using BLite.Core.Retention;
 using BLite.Core.Storage;
 using BLite.Core.Transactions;
@@ -76,7 +77,8 @@ public sealed class DynamicCollection : IDisposable
     private sealed class DynamicSecondaryIndex
     {
         public DynamicIndexKind Kind { get; }
-        public string FieldPath { get; }
+        public string FieldPath => Path.Name;
+        public FieldPath Path { get; }
         public IndexOptions Options { get; }
         public BTreeIndex? BTree { get; }
         public VectorSearchIndex? Vector { get; }
@@ -98,16 +100,16 @@ public sealed class DynamicCollection : IDisposable
         public uint RootPageId => BTree?.RootPageId ?? Vector?.RootPageId ?? Spatial?.RootPageId ?? FullText?.RootPageId ?? 0;
 
         public DynamicSecondaryIndex(BTreeIndex btree, string fieldPath, IndexOptions options)
-        { Kind = DynamicIndexKind.BTree; BTree = btree; FieldPath = fieldPath; Options = options; KeyFormat = IndexMetadata.DynamicKeyFormat; }
+        { Kind = DynamicIndexKind.BTree; BTree = btree; Path = new FieldPath(fieldPath); Options = options; KeyFormat = IndexMetadata.DynamicKeyFormat; }
 
         public DynamicSecondaryIndex(VectorSearchIndex vector, string fieldPath, IndexOptions options)
-        { Kind = DynamicIndexKind.Vector; Vector = vector; FieldPath = fieldPath; Options = options; }
+        { Kind = DynamicIndexKind.Vector; Vector = vector; Path = new FieldPath(fieldPath); Options = options; }
 
         public DynamicSecondaryIndex(RTreeIndex spatial, string fieldPath, IndexOptions options)
-        { Kind = DynamicIndexKind.Spatial; Spatial = spatial; FieldPath = fieldPath; Options = options; }
+        { Kind = DynamicIndexKind.Spatial; Spatial = spatial; Path = new FieldPath(fieldPath); Options = options; }
 
         public DynamicSecondaryIndex(FullTextIndex fullText, string fieldPath, IndexOptions options)
-        { Kind = DynamicIndexKind.FullText; FullText = fullText; FieldPath = fieldPath; Options = options; }
+        { Kind = DynamicIndexKind.FullText; FullText = fullText; Path = new FieldPath(fieldPath); Options = options; }
     }
 
     // Secondary indexes: name → DynamicSecondaryIndex
@@ -298,7 +300,7 @@ public sealed class DynamicCollection : IDisposable
         foreach (var entry in index.BTree!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, 0UL))
         {
             var doc = ReadDocumentAt(entry.Location, 0UL);
-            if (doc == null || !TryGetNestedValue(doc, index.FieldPath, out var value)) return false;
+            if (doc == null || !index.Path.TryGetNestedValue(doc, out var value)) return false;
             return (DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
                 || (DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key));
         }
@@ -657,6 +659,7 @@ public sealed class DynamicCollection : IDisposable
     private async Task ApplyRetentionPolicyOnceAsync(CancellationToken ct)
     {
         var policy = _retentionPolicy!;
+        FieldPath? timestampPath = policy.TimestampField != null ? new FieldPath(policy.TimestampField) : null;
 
         // ── 1. Collect all document IDs and (optionally) timestamps ──────────
         var entries = new List<(BsonId Id, long TimestampTicks)>();
@@ -668,7 +671,7 @@ public sealed class DynamicCollection : IDisposable
             BsonId id;
             long ticks = 0;
 
-            if (policy.TimestampField != null || policy.MaxAgeMs > 0)
+            if (timestampPath != null || policy.MaxAgeMs > 0)
             {
                 var doc = ReadDocumentAt(entry.Location, 0UL);
                 if (doc == null) continue;
@@ -682,7 +685,7 @@ public sealed class DynamicCollection : IDisposable
                     id = BsonId.FromBytes(rawKeyBytes, _idType);
                 }
 
-                if (policy.TimestampField != null && TryGetNestedValue(doc, policy.TimestampField, out var tsVal))
+                if (timestampPath is { } path && path.TryGetNestedValue(doc, out var tsVal))
                 {
                     ticks = tsVal.Type switch
                     {
@@ -1391,7 +1394,7 @@ public sealed class DynamicCollection : IDisposable
 
             // Re-check the hit, so a stale posting can never surface another document; candidates
             // past the first k are taken until k hits survive the re-check.
-            var text = TryGetNestedValue(doc, entry.FieldPath, out var val) && val.IsString ? val.AsString : null;
+            var text = entry.Path.TryGetNestedValue(doc, out var val) && val.IsString ? val.AsString : null;
             if (!(matchAllTerms ? FullTextAnalyzer.Matches(text, query) : FullTextAnalyzer.MatchesAny(text, query))) continue;
 
             yield return new FullTextSearchResult<BsonDocument>(doc, score);
@@ -2566,7 +2569,7 @@ public sealed class DynamicCollection : IDisposable
 
         foreach (var (name, idx) in _secondaryIndexes)
         {
-            if (!TryGetNestedValue(document, idx.FieldPath, out var val)) continue;
+            if (!idx.Path.TryGetNestedValue(document, out var val)) continue;
 
             switch (idx.Kind)
             {
@@ -2615,7 +2618,7 @@ public sealed class DynamicCollection : IDisposable
     private void IndexInsert(DynamicSecondaryIndex idx, BsonDocument document, DocumentLocation location, ITransaction transaction)
     {
         // Support nested paths with dot-notation (e.g., "address.city.name")
-        if (!TryGetNestedValue(document, idx.FieldPath, out var val)) return;
+        if (!idx.Path.TryGetNestedValue(document, out var val)) return;
 
         switch (idx.Kind)
         {
@@ -2640,7 +2643,7 @@ public sealed class DynamicCollection : IDisposable
     private void IndexDelete(DynamicSecondaryIndex idx, BsonDocument document, DocumentLocation location, ITransaction transaction)
     {
         // Support nested paths with dot-notation
-        if (!TryGetNestedValue(document, idx.FieldPath, out var val)) return;
+        if (!idx.Path.TryGetNestedValue(document, out var val)) return;
 
         switch (idx.Kind)
         {
@@ -2670,8 +2673,8 @@ public sealed class DynamicCollection : IDisposable
     private void IndexUpdate(DynamicSecondaryIndex idx, BsonDocument? oldDocument, BsonDocument newDocument, DocumentLocation oldLocation, DocumentLocation newLocation, ITransaction transaction)
     {
         if (oldDocument != null && idx.Kind == DynamicIndexKind.Vector
-            && TryGetNestedValue(oldDocument, idx.FieldPath, out var oldVal)
-            && TryGetNestedValue(newDocument, idx.FieldPath, out var newVal)
+            && idx.Path.TryGetNestedValue(oldDocument, out var oldVal)
+            && idx.Path.TryGetNestedValue(newDocument, out var newVal)
             && ExtractFloatVector(oldVal) is { } oldVector
             && ExtractFloatVector(newVal) is { } newVector
             && oldVector.AsSpan().SequenceEqual(newVector)
@@ -2700,7 +2703,7 @@ public sealed class DynamicCollection : IDisposable
     private bool TryGetBTreeKey(BsonDocument document, DynamicSecondaryIndex idx, out IndexKey key)
     {
         key = default;
-        if (!TryGetNestedValue(document, idx.FieldPath, out var val) || BsonValueToIndexKey(val) is not { } k)
+        if (!idx.Path.TryGetNestedValue(document, out var val) || BsonValueToIndexKey(val) is not { } k)
             return false;
         key = k;
         return true;
@@ -3079,39 +3082,6 @@ public sealed class DynamicCollection : IDisposable
         if (value.Type != BsonType.Array) return null;
         try { return value.AsCoordinates; }
         catch { return null; }
-    }
-
-    /// <summary>
-    /// Tries to get a value from a BsonDocument using a dot-notation path (e.g., "address.city.name").
-    /// Returns false if any intermediate property is null or not a document.
-    /// </summary>
-    private static bool TryGetNestedValue(BsonDocument document, string path, out BsonValue value)
-    {
-        value = BsonValue.Null;
-        
-        // Simple case: no dots, direct field access
-        if (!path.Contains('.'))
-        {
-            return document.TryGetValue(path, out value);
-        }
-
-        // Nested case: traverse the path
-        var parts = path.Split('.');
-        BsonDocument current = document;
-        
-        for (int i = 0; i < parts.Length - 1; i++)
-        {
-            if (!current.TryGetValue(parts[i], out var intermediate))
-                return false; // Intermediate field not found
-            
-            if (intermediate.Type != BsonType.Document)
-                return false; // Intermediate value is not a document (can't traverse further)
-            
-            current = intermediate.AsDocument;
-        }
-        
-        // Get the final value
-        return current.TryGetValue(parts[^1], out value);
     }
 
     /// <summary>
