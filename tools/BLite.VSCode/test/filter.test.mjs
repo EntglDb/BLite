@@ -43,6 +43,7 @@ test('says what is wrong and where', () => {
 test('builds filters from values', () => {
     assert.equal(formatCondition('name', '"a \\"b\\""', true), 'name = "a \\"b\\""');
     assert.deepEqual(json(formatCondition('name', '"a \\"b\\" \\n"', true)), { name: 'a "b" \n' });
+    assert.equal(formatCondition('address.city', '"Rome"', true), 'address.city = "Rome"');
     assert.deepEqual(json(formatCondition('in', '1', false)), { in: { $ne: 1 } });
     assert.deepEqual(json(formatCondition('first name', 'null', true)), { 'first name': null });
     assert.deepEqual(json(addCondition('a = 1 or b = 2', 'c = 3')), { $and: [{ $or: [{ a: 1 }, { b: 2 }] }, { c: 3 }] });
@@ -52,8 +53,10 @@ test('builds filters from values', () => {
 test('completes fields, operators and joining words', () => {
     const fields = [{ name: 'age', type: 'int' }, { name: 'active', type: 'bool' }, { name: 'name', type: 'string' }, { name: 'address.city', type: 'string' }];
     const at = text => complete(text, text.length, fields)?.suggestions ?? [];
-    assert.deepEqual(at(''), ['age', 'active', 'name']);
-    assert.deepEqual(at('a'), ['age', 'active']);
+    assert.deepEqual(at(''), ['age', 'active', 'name', 'address.city']);
+    assert.deepEqual(at('a'), ['age', 'active', 'address.city']);
+    assert.deepEqual(at('address.'), ['address.city']);
+    assert.ok(at('address.city ').includes('contains'));
     assert.ok(at('age ').includes('>=') && !at('age ').includes('contains'));
     assert.deepEqual(at('name con'), ['contains']);
     assert.deepEqual(at('active = '), ['true', 'false']);

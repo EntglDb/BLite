@@ -155,8 +155,45 @@ exports.tests = {
         await waitFor('the grid', () => !grid.running);
         await remove([['message', undefined]]);
         assert.equal(await count(database, 'old'), before);
-        await remove([['message', 'Delete']]);
-        await waitFor('the deletion', async () => await count(database, 'old') === before - 1);
+        const [question, done] = await remove([['message', 'Delete'], ['message', undefined]]);
+        assert.match(question, /You can undo this/);
+        assert.match(done, /Deleted 1 document from old/);
+        assert.equal(await count(database, 'old'), before - 1);
+        await grids.revert(false, { panel: grid.id });
+        assert.equal(await count(database, 'old'), before);
+        await grids.revert(true, { panel: grid.id });
+        assert.equal(await count(database, 'old'), before - 1);
+        // Nothing more to redo, which is not an error.
+        await grids.revert(true, { panel: grid.id });
+    },
+
+    async 'changes every document that matches a filter, and undoes it'({ databases, commands }) {
+        const database = databases.get(file);
+        const filter = '{"address.city": "Rome"}';
+        const matching = await count(database, 'people', filter);
+        assert.equal(matching, 500);
+
+        await answering([['input', undefined]], () => commands.setField(database, 'people', { filter }, 'address.city'));
+        await answering([['message', undefined]], () => commands.setField(database, 'people', { filter }, 'address.city', null));
+        await answering([['message', undefined]], () => commands.deleteDocuments(database, 'people', { filter }));
+        assert.equal(await count(database, 'people', filter), matching);
+
+        const [changed] = await answering([['input', 'Turin'], ['message', 'Undo']], () => commands.setField(database, 'people', { filter }, 'address.city'));
+        assert.equal(changed, 'Changed address.city in 500 documents.');
+        await waitFor('the undo', async () => await count(database, 'people', filter) === matching);
+        assert.equal(await count(database, 'people', '{"address.city": "Turin"}'), 0);
+
+        const [question] = await answering([['message', 'Delete'], ['message', 'Undo']], () => commands.deleteDocuments(database, 'people', { filter: '' }));
+        assert.match(question, /2.?500 documents/);
+        await waitFor('the undo', async () => await count(database, 'people') === 2500);
+        await assert.rejects(answering([['input', 'old']], () => commands.setField(database, 'people', { filter: '' }, 'age')), /not a valid int/);
+    },
+
+    async 'copies and filters by the columns of expanded objects'({ databases, grids }) {
+        const grid = [...grids.grids.values()].find(item => item.collection === 'people');
+        const { rows: [row] } = await databases.get(file).request('query', { collection: 'people', skip: 0, take: 1, expand: ['address'] });
+        assert.equal(await grid.value(row.id, 'address.city'), row.cells['address.city'].text);
+        assert.equal(await grid.value(row.id, 'address.nothing.there'), null);
     },
 
     async 'backs up and compacts a database'({ databases, commands }) {

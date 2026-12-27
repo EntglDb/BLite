@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Database, Databases, toHostError } from './databases';
 import { DocumentFiles } from './documents';
-import { FromWebview, GridState, Query, ToWebview } from './messages';
+import { ColumnCommand, FromWebview, GridState, Query, Target, ToWebview } from './messages';
 import { FieldInfo, QueryResult, Row, StoredDocument } from './protocol';
 
 export const gridViewType = 'blite.grid';
@@ -10,7 +10,10 @@ export const gridViewType = 'blite.grid';
 export interface GridActions {
     newDocument(database: Database, collection: string, like?: string): Promise<void>;
     importInto(database: Database, collection: string): Promise<void>;
-    exportFrom(database: Database, collection: string, query: Query): Promise<void>;
+    exportFrom(database: Database, collection: string, query: Pick<Query, 'filter' | 'sort'>): Promise<void>;
+    deleteDocuments(database: Database, collection: string, target: Target): Promise<void>;
+    setField(database: Database, collection: string, target: Target, field: string, text?: null): Promise<void>;
+    revert(database: Database, collection: string, redo: boolean, id?: number): Promise<void>;
 }
 
 /** The document grids, one panel per collection. */
@@ -48,8 +51,21 @@ export class Grids implements vscode.Disposable, vscode.WebviewPanelSerializer<G
 
     /** Runs a command of the context menu in the grid it was opened in. */
     command(command: Extract<ToWebview, { type: 'command' }>['command'], context: { panel: string; id: string; field: string } | undefined): void {
-        const grid = context && [...this.grids.values()].find(grid => grid.id === context.panel);
-        if (grid) grid.post({ type: 'command', command, id: context.id, field: context.field });
+        if (context) this.byId(context.panel)?.post({ type: 'command', command, id: context.id, field: context.field });
+    }
+
+    /** Runs a command of the menu of a column's header. */
+    columnCommand(command: ColumnCommand, context: { panel: string; field: string } | undefined): void {
+        if (context) this.byId(context.panel)?.post({ type: 'column', command, field: context.field });
+    }
+
+    async revert(redo: boolean, context: { panel: string } | undefined): Promise<void> {
+        const grid = context ? this.byId(context.panel) : [...this.grids.values()].find(({ panel }) => panel.active);
+        if (grid) await this.actions.revert(grid.database, grid.collection, redo);
+    }
+
+    private byId(id: string): Grid | undefined {
+        return [...this.grids.values()].find(grid => grid.id === id);
     }
 
     reload(database: Database, collection?: string): void {
@@ -126,7 +142,7 @@ class Grid {
                 break;
             case 'setCell':
                 try {
-                    const row = await database.request<Row>('setField', { collection, key: message.id, field: message.field, text: message.text, version: message.version });
+                    const row = await database.request<Row>('setField', { collection, key: message.id, field: message.field, text: message.text, version: message.version, expand: this.state.expanded });
                     this.post({ type: 'cellSaved', row });
                     this.documents.invalidate(database, collection);
                 } catch (error) {
@@ -142,8 +158,19 @@ class Grid {
                 await this.actions.newDocument(database, collection, message.id);
                 break;
             case 'delete':
-                await this.delete(message.ids);
+                await this.actions.deleteDocuments(database, collection, message.target);
                 break;
+            case 'setMany':
+                await this.actions.setField(database, collection, message.target, message.field, message.text);
+                break;
+            case 'revert':
+                await this.actions.revert(database, collection, message.redo);
+                break;
+            case 'chooseColumns': {
+                const hidden = await chooseColumns(message.columns, message.hidden);
+                if (hidden) this.post({ type: 'hidden', hidden });
+                break;
+            }
             case 'copyDocuments': {
                 const documents = await Promise.all(message.ids.map(key => database.request<StoredDocument>('read', { collection, key })));
                 const texts = documents.map(document => document.json.trimEnd());
@@ -196,20 +223,12 @@ class Grid {
         }
     }
 
-    private async delete(ids: string[]): Promise<void> {
-        const { database, collection } = this;
-        const what = ids.length === 1 ? 'this document' : `${ids.length} documents`;
-        const confirm = 'Delete';
-        const choice = await vscode.window.showWarningMessage(`Delete ${what} from ${collection}?`,
-            { modal: true, detail: ids.length === 1 ? `${ids[0].slice(ids[0].indexOf(':') + 1)}\n\nThis cannot be undone.` : 'This cannot be undone.' }, confirm);
-        if (choice !== confirm) return;
-        await database.request('delete', { collection, keys: ids });
-        this.reloadAll();
-    }
-
     private async value(key: string, field: string): Promise<unknown> {
         const stored = await this.database.request<StoredDocument>('read', { collection: this.collection, key });
-        return (JSON.parse(stored.json) as Record<string, unknown>)[field] ?? null;
+        const document = JSON.parse(stored.json) as Record<string, unknown>;
+        if (field in document) return document[field];
+        // The column of an expanded object.
+        return field.split('.').reduce<unknown>((value, name) => (value as Record<string, unknown> | null | undefined)?.[name], document) ?? null;
     }
 
     private html(): string {
@@ -234,6 +253,7 @@ class Grid {
   <button id="run" title="Run the filter (Enter)">Filter</button>
   <button id="new" class="secondary" hidden>New document</button>
   <button id="export" class="secondary" title="Export the documents that match the filter">Export</button>
+  <button id="columns" class="secondary" title="Choose which columns to show">Columns</button>
   <button id="refresh" class="secondary" title="Load the documents again">Refresh</button>
 </header>
 <div id="progress" role="progressbar" aria-label="Loading" hidden></div>
@@ -245,6 +265,7 @@ class Grid {
 <footer>
   <span id="status" aria-live="polite"></span>
   <span id="selection"></span>
+  <button id="select-all" class="link" hidden></button>
   <span class="gap"></span>
   <button id="previous" class="icon" title="Previous page">‹</button>
   <span id="page"></span>
@@ -254,6 +275,12 @@ class Grid {
 </body>
 </html>`;
     }
+}
+
+async function chooseColumns(columns: string[], hidden: string[]): Promise<string[] | undefined> {
+    const items = columns.map(label => ({ label, picked: !hidden.includes(label) }));
+    const shown = await vscode.window.showQuickPick(items, { title: 'Columns', placeHolder: 'Choose the columns to show', canPickMany: true });
+    return shown && columns.filter(name => !shown.some(({ label }) => label === name));
 }
 
 function gridKey(database: string, collection: string): string {

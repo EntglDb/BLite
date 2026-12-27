@@ -47,7 +47,7 @@ export function toBlql(filter: string): string {
 
 /** Writes a condition that a field has a value, given as JSON, for "Filter by This Value". */
 export function formatCondition(field: string, json: string, equal: boolean): string {
-    const name = /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(field) && !isKeyword(field) ? field : `\`${field}\``;
+    const name = /^[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(field) && !isKeyword(field) ? field : `\`${field}\``;
     if (json === 'null') return `${name} is ${equal ? '' : 'not '}null`;
     return `${name} ${equal ? '=' : '!='} ${json}`;
 }
@@ -87,7 +87,7 @@ export function complete(filter: string, cursor: number, fields: { name: string;
 
     let candidates: string[];
     if (!previous || word === 'and' || word === 'or' || word === 'not' && before?.text.toLowerCase() !== 'is' || word === '(') {
-        candidates = fields.filter(field => !field.name.includes('.')).map(field => field.name);
+        candidates = fields.map(field => field.name);
     } else if (word === 'is') {
         candidates = ['null', 'not null'];
     } else if (word === 'not') {

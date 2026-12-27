@@ -63,6 +63,27 @@ export interface StoredDocument {
     json: string;
 }
 
+export interface EditResult {
+    count: number;
+    /** What to undo the change by; missing if it is too large. */
+    undoId?: number;
+    /** Whether it was cancelled after changing `count` documents. */
+    isCancelled: boolean;
+}
+
+export interface Measure {
+    count: number;
+    canUndo: boolean;
+}
+
+/** Empty if there was nothing to undo. */
+export interface RevertResult {
+    count?: number;
+    /** Documents left alone because someone changed them since. */
+    skipped?: number;
+    effect?: 'inserted' | 'deleted' | 'changed';
+}
+
 export interface KeyValueEntry {
     key: string;
     size: number;

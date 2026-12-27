@@ -1,5 +1,6 @@
-import type { FromWebview, GridState, Query, ToWebview } from '../messages';
+import type { ColumnCommand, FromWebview, GridState, Query, Target, ToWebview } from '../messages';
 import type { Cell, FieldInfo, QueryResult, Row } from '../protocol';
+import { arrange, collapse, move, parentOf } from './columns.js';
 import { addCondition, complete, Completion, FilterError, formatCondition, toBlql } from './filter.js';
 
 declare function acquireVsCodeApi(): { postMessage(message: FromWebview): void; setState(state: GridState): void };
@@ -19,6 +20,7 @@ const cols = element('cols');
 const empty = element('empty');
 const statusText = element('status');
 const selectionText = element('selection');
+const selectAllButton = element<HTMLButtonElement>('select-all');
 const pageText = element('page');
 const previousButton = element<HTMLButtonElement>('previous');
 const nextButton = element<HTMLButtonElement>('next');
@@ -45,6 +47,8 @@ let retryTimer: number | undefined;
 let progressTimer: number | undefined;
 
 const selected = new Set<string>();
+/** Whether every document that matches the filter is selected, not just those of the page. */
+let allSelected = false;
 /** Where a range selected with Shift starts. */
 let anchor = 0;
 let focus = { row: 0, column: 0 };
@@ -57,7 +61,7 @@ function currentQuery(): Query | undefined {
     try {
         const filter = toBlql(state.filter);
         if (filter) JSON.parse(filter);
-        return { filter, sort: state.sort ? JSON.stringify({ [state.sort.field]: state.sort.descending ? -1 : 1 }) : '', skip: state.skip };
+        return { filter, sort: state.sort ? JSON.stringify({ [state.sort.field]: state.sort.descending ? -1 : 1 }) : '', skip: state.skip, expand: state.expanded ?? [] };
     } catch (error) {
         const text = error instanceof FilterError ? error.message : `The BLQL filter is not valid JSON: ${(error as Error).message}`;
         showFilterProblem(text, error instanceof FilterError ? error.position : undefined);
@@ -109,10 +113,11 @@ function showResult(next: QueryResult): void {
     const focused = table.contains(document.activeElement);
     result = next;
     rows = next.rows;
-    columns = next.columns;
+    columns = arrange(next.columns, state.order, state.hidden);
     count = undefined;
     loadedAt = new Date();
     editor = undefined;
+    allSelected = false;
     for (const id of [...selected]) if (!rows.some(row => row.id === id)) selected.delete(id);
     render();
     if (focused) focusCell(focus.row, focus.column, false);
@@ -196,7 +201,12 @@ function renderHead(): void {
         header.append(name, ...(sort ? [sort.descending ? ' ↓' : ' ↑'] : []));
         const type = typeOf(name);
         if (type) header.append(createElement('span', 'type', type));
-        header.title = `${name}${type ? `: ${type}` : ''}\nClick to sort`;
+        header.title = `${name}${type ? `: ${type}` : ''}\nClick to sort${name === '_id' ? '' : ', drag to move'}`;
+        header.dataset.vscodeContext = JSON.stringify({
+            webviewSection: 'column', panel: document.body.dataset.panel, field: name, movable: name !== '_id',
+            expandable: rows.some(row => row.cells[name]?.type === 'object'), collapsible: parentOf(name, state.expanded) !== undefined,
+            preventDefaultContextMenuItems: true,
+        });
         header.append(createElement('span', 'resize'));
         row.append(header);
     });
@@ -247,7 +257,7 @@ function renderCell(element: HTMLTableCellElement, row: Row, name: string): void
     element.textContent = cell ? cell.text.replace(/\r?\n|\r/g, '⏎') : '';
     element.title = cell ? cell.text : 'This document does not have the field';
     element.dataset.vscodeContext = JSON.stringify({
-        webviewSection: 'cell', panel: document.body.dataset.panel, id: row.id, field: name, writable,
+        webviewSection: 'cell', panel: document.body.dataset.panel, id: row.id, field: name, writable, settable: name !== '_id',
         editable: isEditable(row, name), nullable: name !== '_id' && cell?.type !== 'null', filterable: filterableTypes.has(cell?.type ?? ''),
         preventDefaultContextMenuItems: true,
     });
@@ -269,9 +279,14 @@ function renderEmpty(): void {
     }
 }
 
+/** How many documents match, once that is known. */
+function totalCount(): number | undefined {
+    return count ?? (result && !result.hasMore ? state.skip + rows.length : undefined);
+}
+
 function renderStatus(): void {
     if (!result) return;
-    const total = count ?? (result.hasMore ? undefined : state.skip + rows.length);
+    const total = totalCount();
     const first = (state.skip + 1).toLocaleString();
     const last = (state.skip + rows.length).toLocaleString();
     statusText.textContent = !rows.length ? 'No documents'
@@ -285,7 +300,13 @@ function renderStatus(): void {
 
 function renderSelection(): void {
     for (const line of body.rows) line.setAttribute('aria-selected', String(selected.has(line.dataset.id!)));
-    selectionText.textContent = selected.size > 1 ? `· ${selected.size} selected` : '';
+    const total = totalCount();
+    selectionText.textContent = allSelected ? `· All ${total?.toLocaleString() ?? 'that match'} selected` : selected.size > 1 ? `· ${selected.size} selected` : '';
+    const isPage = rows.length > 1 && selected.size === rows.length;
+    selectAllButton.hidden = allSelected || !isPage || !writable || (total !== undefined && total <= rows.length);
+    selectAllButton.textContent = `Select all ${total?.toLocaleString() ?? ''}${state.filter ? ' that match the filter' : ''}`.replace('  ', ' ');
+    // The menus of the cells inherit this.
+    table.dataset.vscodeContext = JSON.stringify({ multiple: allSelected || selected.size > 1 });
 }
 
 function createElement(tag: string, className: string, text = ''): HTMLElement {
@@ -342,6 +363,7 @@ function scrollTo(cell: HTMLTableCellElement): void {
 function select(row: number, mode: 'one' | 'toggle' | 'range'): void {
     const id = rows[row]?.id;
     if (!id) return;
+    allSelected = false;
     if (mode === 'toggle') {
         if (!selected.delete(id)) selected.add(id);
         anchor = row;
@@ -362,6 +384,17 @@ function clamp(value: number, length: number): number {
 function targets(id: string): string[] {
     return selected.has(id) ? rows.filter(row => selected.has(row.id)).map(row => row.id) : [id];
 }
+
+/** What a change that starts at the given document applies to. */
+function changeTarget(id: string): Target {
+    return allSelected && selected.has(id) ? { filter: currentQuery()!.filter } : { keys: targets(id) };
+}
+
+selectAllButton.addEventListener('click', () => {
+    allSelected = true;
+    renderSelection();
+    focusCell(focus.row, focus.column, false);
+});
 
 body.addEventListener('mousedown', event => {
     if (editor && (event.target as Element).closest('.editing')) return;
@@ -407,14 +440,25 @@ table.addEventListener('keydown', event => {
         case 'Enter': openDocument(row.id, false); break;
         case ' ': openDocument(row.id, true); break;
         case 'F2': if (isEditable(row, name)) startEdit(focus.row, focus.column); else return; break;
-        case 'Delete': case 'Backspace': if (writable) vscode.postMessage({ type: 'delete', ids: targets(row.id) }); break;
+        case 'Delete': case 'Backspace': if (writable) vscode.postMessage({ type: 'delete', target: changeTarget(row.id) }); break;
         case 'a': if (!command) return; rows.forEach(({ id }) => selected.add(id)); renderSelection(); break;
+        case 'Escape': if (selected.size < 2) return; select(focus.row, 'one'); break;
         case 'c': if (!command) return; copy(row.id, name); break;
         case '/': filterInput.focus(); filterInput.select(); break;
         default: return;
     }
     event.preventDefault();
     event.stopPropagation();
+});
+
+// On the document, because the table is hidden once every document is deleted.
+document.addEventListener('keydown', event => {
+    if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey || event.target instanceof HTMLInputElement) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && !(key === 'y' && !isMac)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (writable) vscode.postMessage({ type: 'revert', redo: key === 'y' || event.shiftKey });
 });
 
 function openDocument(id: string, keepFocus: boolean): void {
@@ -525,12 +569,14 @@ function cellFailed(id: string, field: string, code: string, message: string): v
     input.focus();
 }
 
-// ── Header: sorting and resizing ─────────────────────────────────────────────
+// ── Header: sorting, resizing and moving ─────────────────────────────────────
+
+let wasDragged = false;
 
 head.addEventListener('click', event => {
     const target = event.target as Element;
     const header = target.closest('th');
-    if (!header?.dataset.column || target.classList.contains('resize')) return;
+    if (!header?.dataset.column || target.classList.contains('resize') || wasDragged) return;
     const field = columns[Number(header.dataset.column)];
     // Ascending, descending, then the order of the collection again.
     state.sort = state.sort?.field !== field ? { field, descending: false } : state.sort.descending ? undefined : { field, descending: true };
@@ -540,7 +586,13 @@ head.addEventListener('click', event => {
 
 head.addEventListener('pointerdown', event => {
     const handle = event.target as HTMLElement;
-    if (!handle.classList.contains('resize')) return;
+    wasDragged = false;
+    if (event.button !== 0) return;
+    if (!handle.classList.contains('resize')) {
+        const header = handle.closest('th');
+        if (header?.dataset.column && !header.classList.contains('id')) startDrag(header, event);
+        return;
+    }
     event.preventDefault();
     const index = Number(handle.closest('th')!.dataset.column);
     const col = cols.children[index + 1] as HTMLElement;
@@ -567,6 +619,100 @@ head.addEventListener('dblclick', event => {
     state.widths[columns[index]] = naturalWidth(columns[index]);
     (cols.children[index + 1] as HTMLElement).style.width = `${state.widths[columns[index]]}px`;
     saveState();
+});
+
+/** Moves a column along with the pointer; it lands before the column whose left half it is on. */
+function startDrag(header: HTMLElement, start: PointerEvent): void {
+    const headers = [...head.rows[0].cells].filter(cell => cell.dataset.column && !cell.classList.contains('id'));
+    let before: number | undefined;
+    const drag = (event: PointerEvent) => {
+        if (!wasDragged && Math.abs(event.clientX - start.clientX) < 5) return;
+        if (!wasDragged) header.setPointerCapture(event.pointerId);
+        wasDragged = true;
+        header.classList.add('dragged');
+        const view = main.getBoundingClientRect();
+        if (event.clientX > view.right - 24) main.scrollLeft += 12;
+        else if (event.clientX < view.left + 24) main.scrollLeft -= 12;
+        const index = headers.findIndex(cell => event.clientX < cell.getBoundingClientRect().left + cell.offsetWidth / 2);
+        before = index < 0 ? headers.length : index;
+        headers.forEach((cell, position) => {
+            cell.classList.toggle('drop-before', position === before);
+            cell.classList.toggle('drop-after', before === headers.length && position === headers.length - 1);
+        });
+    };
+    const stop = (event?: Event) => {
+        window.removeEventListener('pointermove', drag);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', cancel);
+        window.removeEventListener('keydown', escape, true);
+        header.classList.remove('dragged');
+        for (const cell of headers) cell.classList.remove('drop-before', 'drop-after');
+        if (event && before !== undefined) moveColumn(columns[Number(header.dataset.column)], headers[before] && columns[Number(headers[before].dataset.column)]);
+    };
+    const cancel = () => stop();
+    const escape = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        stop();
+    };
+    window.addEventListener('pointermove', drag);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', escape, true);
+}
+
+function moveColumn(name: string, before: string | undefined): void {
+    const next = move(columns, name, before);
+    if (next.every((column, index) => column === columns[index])) return;
+    // The hidden ones keep their place at the end, where showing them again puts them.
+    state.order = [...next, ...(state.order ?? []).filter(column => !next.includes(column))];
+    showColumns();
+}
+
+/** Draws the page again after the columns changed. */
+function showColumns(): void {
+    saveState();
+    if (!result) return;
+    const focused = columns[focus.column];
+    const hadFocus = body.contains(document.activeElement);
+    columns = arrange(result.columns, state.order, state.hidden);
+    focus.column = Math.max(0, columns.indexOf(focused));
+    render();
+    if (hadFocus) focusCell(focus.row, focus.column);
+}
+
+function runColumnCommand(command: ColumnCommand, name: string): void {
+    const index = columns.indexOf(name);
+    switch (command) {
+        case 'hide':
+            state.hidden = [...state.hidden ?? [], name];
+            showColumns();
+            break;
+        case 'moveLeft': if (index > 1) moveColumn(name, columns[index - 1]); break;
+        case 'moveRight': if (index < columns.length - 1) moveColumn(name, columns[index + 2]); break;
+        case 'expand':
+            state.expanded = [...new Set([...state.expanded ?? [], name])];
+            load();
+            break;
+        case 'collapse': {
+            const path = parentOf(name, state.expanded);
+            if (!path) break;
+            state.expanded = collapse(path, state.expanded);
+            load();
+            break;
+        }
+        case 'reset':
+            state.widths = {};
+            state.order = state.hidden = undefined;
+            state.expanded = [];
+            load();
+            break;
+    }
+}
+
+element('columns').addEventListener('click', () => {
+    const known = arrange([...new Set([...result?.columns ?? [], ...state.hidden ?? []])], state.order).filter(name => name !== '_id');
+    vscode.postMessage({ type: 'chooseColumns', columns: known, hidden: state.hidden ?? [] });
 });
 
 // ── Filter box ───────────────────────────────────────────────────────────────
@@ -714,11 +860,15 @@ function runCommand({ command, id, field }: Extract<ToWebview, { type: 'command'
     switch (command) {
         case 'openDocument': openDocument(id, false); break;
         case 'editCell': startEdit(index, columns.indexOf(field)); break;
-        case 'setNull': vscode.postMessage({ type: 'setCell', id, field, text: null, version: rows[index].version }); break;
+        case 'setNull':
+            if (selected.has(id) && (allSelected || selected.size > 1)) vscode.postMessage({ type: 'setMany', target: changeTarget(id), field, text: null });
+            else vscode.postMessage({ type: 'setCell', id, field, text: null, version: rows[index].version });
+            break;
+        case 'setValue': vscode.postMessage({ type: 'setMany', target: changeTarget(id), field }); break;
         case 'copyValue': vscode.postMessage({ type: 'copyValue', id, field }); break;
         case 'copyDocuments': vscode.postMessage({ type: 'copyDocuments', ids: targets(id) }); break;
         case 'duplicate': vscode.postMessage({ type: 'duplicate', id }); break;
-        case 'delete': vscode.postMessage({ type: 'delete', ids: targets(id) }); break;
+        case 'delete': vscode.postMessage({ type: 'delete', target: changeTarget(id) }); break;
         case 'filterEqual': vscode.postMessage({ type: 'filterBy', id, field, equal: true }); break;
         case 'filterNotEqual': vscode.postMessage({ type: 'filterBy', id, field, equal: false }); break;
     }
@@ -738,8 +888,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
             load();
             break;
         case 'fields':
-            // BLQL cannot filter by a field inside another one yet, so those are not suggested.
-            fields = data.fields.filter(({ name }) => !name.includes('.'));
+            fields = data.fields;
             break;
         case 'result':
             if (data.request === request) showResult(data.result);
@@ -748,6 +897,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
             if (data.request !== request) break;
             count = data.count;
             renderStatus();
+            renderSelection();
             break;
         case 'failed':
             if (data.request === request) showFailure(data.code, data.message);
@@ -765,6 +915,11 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
             break;
         }
         case 'command': runCommand(data); break;
+        case 'column': runColumnCommand(data.command, data.field); break;
+        case 'hidden':
+            state.hidden = data.hidden;
+            showColumns();
+            break;
     }
 });
 

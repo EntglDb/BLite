@@ -240,6 +240,17 @@ public sealed class UndoTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Query_FiltersAndSortsByNestedFields()
+    {
+        await SeedAsync();
+        await _client.SendAsync("setField", new { path = _path, collection = "items", key = "int:2", field = "address.since", text = """{"$date": "2026-05-01T00:00:00Z"}""" });
+        var page = await _client.SendAsync("query", new { path = _path, collection = "items", take = 10, filter = """{"address.zip": {"$gte": 2}}""", sort = """{"address.zip": -1}""" });
+        Assert.Equal(["int:3", "int:2"], page["rows"]!.AsArray().Select(row => (string)row!["id"]!));
+        // The text is compared as the type of the nested field.
+        Assert.Equal(1, (int)await SendAsync("count", filter: """{"address.since": {"$gt": "2026-01-01"}}"""));
+    }
+
+    [Fact]
     public async Task Query_ShowsTheFieldsOfExpandedObjects()
     {
         await SeedAsync();

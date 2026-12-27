@@ -201,10 +201,7 @@ public static partial class Operations
                 var types = await SampleFieldsAsync(collection, ct);
                 query = collection.Query(new FilterReader(name => types.TryGetValue(name, out var field) ? field.Value.Type : null).Read(filter));
             }
-            if (string.IsNullOrWhiteSpace(sort)) return query;
-            if (BlqlSortParser.Parse(sort) is { } keys)
-                foreach (var key in keys.Keys) FilterReader.EnsureTopLevel(key.Field);
-            return query.Sort(sort);
+            return string.IsNullOrWhiteSpace(sort) ? query : query.Sort(sort);
         }
         catch (JsonException ex)
         {

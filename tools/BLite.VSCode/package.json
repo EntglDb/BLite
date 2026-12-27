@@ -232,6 +232,11 @@
         "category": "BLite"
       },
       {
+        "command": "blite.grid.setValue",
+        "title": "Set Value in Selected Documents...",
+        "category": "BLite"
+      },
+      {
         "command": "blite.grid.filterEqual",
         "title": "Filter by This Value",
         "category": "BLite"
@@ -259,6 +264,46 @@
       {
         "command": "blite.grid.delete",
         "title": "Delete Documents...",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.undo",
+        "title": "Undo Last Change to Documents",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.grid.redo",
+        "title": "Redo Last Change to Documents",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.expand",
+        "title": "Expand into Columns",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.collapse",
+        "title": "Collapse into One Column",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.hide",
+        "title": "Hide Column",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.moveLeft",
+        "title": "Move Column Left",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.moveRight",
+        "title": "Move Column Right",
+        "category": "BLite"
+      },
+      {
+        "command": "blite.column.reset",
+        "title": "Reset Columns",
         "category": "BLite"
       }
     ],
@@ -397,6 +442,42 @@
         {
           "command": "blite.grid.delete",
           "when": "false"
+        },
+        {
+          "command": "blite.grid.setValue",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.expand",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.collapse",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.hide",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.moveLeft",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.moveRight",
+          "when": "false"
+        },
+        {
+          "command": "blite.column.reset",
+          "when": "false"
+        },
+        {
+          "command": "blite.grid.undo",
+          "when": "activeWebviewPanelId == 'blite.grid'"
+        },
+        {
+          "command": "blite.grid.redo",
+          "when": "activeWebviewPanelId == 'blite.grid'"
         }
       ],
       "view/title": [
@@ -572,6 +653,11 @@
           "group": "1_edit@3"
         },
         {
+          "command": "blite.grid.setValue",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable && multiple && settable",
+          "group": "1_edit@4"
+        },
+        {
           "command": "blite.grid.filterEqual",
           "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && filterable",
           "group": "2_filter@1"
@@ -600,6 +686,46 @@
           "command": "blite.grid.delete",
           "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable",
           "group": "9_delete"
+        },
+        {
+          "command": "blite.grid.undo",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable",
+          "group": "8_undo@1"
+        },
+        {
+          "command": "blite.grid.redo",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'cell' && writable",
+          "group": "8_undo@2"
+        },
+        {
+          "command": "blite.column.expand",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column' && expandable",
+          "group": "1_objects@1"
+        },
+        {
+          "command": "blite.column.collapse",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column' && collapsible",
+          "group": "1_objects@2"
+        },
+        {
+          "command": "blite.column.hide",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column' && movable",
+          "group": "2_columns@1"
+        },
+        {
+          "command": "blite.column.moveLeft",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column' && movable",
+          "group": "2_columns@2"
+        },
+        {
+          "command": "blite.column.moveRight",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column' && movable",
+          "group": "2_columns@3"
+        },
+        {
+          "command": "blite.column.reset",
+          "when": "webviewId == 'blite.grid' && webviewSection == 'column'",
+          "group": "3_reset"
         }
       ]
     }

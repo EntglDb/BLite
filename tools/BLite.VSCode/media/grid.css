@@ -31,7 +31,7 @@ header, footer {
 header { flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 #run { margin-right: 12px; }
 
-.filter { position: relative; flex: 1 1 320px; min-width: 0; }
+.filter { position: relative; flex: 1 1 420px; min-width: 0; }
 
 #filter {
   width: 100%;
@@ -65,6 +65,8 @@ button.secondary { color: var(--vscode-button-secondaryForeground); background: 
 button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
 button.icon { min-width: 22px; height: 22px; padding: 0; color: inherit; background: none; border-color: transparent; }
 button.icon:hover:enabled { background: var(--vscode-toolbar-hoverBackground); }
+button.link { height: auto; padding: 0; color: var(--vscode-textLink-foreground); background: none; border: none; }
+button.link:hover { color: var(--vscode-textLink-activeForeground); background: none; text-decoration: underline; }
 button:disabled { opacity: .4; cursor: default; }
 
 :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
@@ -131,6 +133,10 @@ th {
 th .type { margin-left: 6px; font-weight: normal; opacity: .6; }
 th .resize { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; }
 th .resize:hover, th .resize.active { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); }
+
+th.dragged { opacity: .5; }
+th.drop-before { box-shadow: inset 2px 0 var(--vscode-focusBorder); }
+th.drop-after { box-shadow: inset -2px 0 var(--vscode-focusBorder); }
 
 /* The row number and the id stay in view. */
 .number { left: 0; padding: 0 6px; text-align: right; color: var(--vscode-editorLineNumber-foreground); user-select: none; cursor: default; }

@@ -213,7 +213,6 @@ public sealed class HostServerTests : IAsyncLifetime
     [InlineData("{")]
     [InlineData("[]")]
     [InlineData("""{"$where": 1}""")]
-    [InlineData("""{"address.city": "Rome"}""")]
     public async Task Query_ReportsAnInvalidFilter(string filter)
     {
         await SeedAsync();

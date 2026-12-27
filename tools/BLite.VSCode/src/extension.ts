@@ -56,8 +56,12 @@ export function activate(context: vscode.ExtensionContext) {
         register('deleteKey', node => commands.deleteKey(node)),
         register('showLog', () => log.show()),
 
-        ...(['openDocument', 'editCell', 'setNull', 'filterEqual', 'filterNotEqual', 'copyValue', 'copyDocuments', 'duplicate', 'delete'] as const)
-            .map(name => register(`grid.${name}`, cell => grids.command(name, cell))));
+        ...(['openDocument', 'editCell', 'setNull', 'setValue', 'filterEqual', 'filterNotEqual', 'copyValue', 'copyDocuments', 'duplicate', 'delete'] as const)
+            .map(name => register(`grid.${name}`, cell => grids.command(name, cell))),
+        ...(['hide', 'expand', 'collapse', 'moveLeft', 'moveRight', 'reset'] as const)
+            .map(name => register(`column.${name}`, column => grids.columnCommand(name, column))),
+        register('grid.undo', cell => grids.revert(false, cell)),
+        register('grid.redo', cell => grids.revert(true, cell)));
 
     return { databases, documents, grids, tree, commands };
 }

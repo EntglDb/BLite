@@ -2,9 +2,9 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Database, Databases } from './databases';
 import { DocumentFiles } from './documents';
-import { GridActions, Grids } from './grid';
-import { Query } from './messages';
-import { FieldInfo, IndexInfo, StoredDocument } from './protocol';
+import { GridActions, Grids, showError } from './grid';
+import { Query, Target } from './messages';
+import { EditResult, FieldInfo, IndexInfo, Measure, RevertResult, StoredDocument } from './protocol';
 import { DatabaseTree, formatSize, Node } from './tree';
 
 type NodeOf<K extends Node['kind']> = Extract<Node, { kind: K }>;
@@ -149,6 +149,70 @@ export class Commands implements GridActions {
         await this.documents.openNew(database, collection, snippet, vscode.ViewColumn.Beside);
     }
 
+    // ── Documents ────────────────────────────────────────────────────────────
+
+    async deleteDocuments(database: Database, collection: string, target: Target): Promise<void> {
+        const { count, canUndo } = await measure(database, collection, target);
+        if (!count) return;
+        const id = 'keys' in target && count === 1 ? `${target.keys[0].slice(target.keys[0].indexOf(':') + 1)}\n\n` : '';
+        if (!await confirm(`Delete ${count === 1 ? 'this document' : documentCount(count)} from ${collection}?`, id + undoNote(canUndo), 'Delete')) return;
+        const result = await withProgress(`Deleting from ${collection}`, options =>
+            database.request<EditResult>('delete', { collection, ...target }, options));
+        this.edited(database, collection, result, count, `Deleted ${documentCount(result.count)} from ${collection}.`);
+    }
+
+    async setField(database: Database, collection: string, target: Target, field: string, text?: null): Promise<void> {
+        const { count, canUndo } = await measure(database, collection, target);
+        if (!count) return;
+        const title = `Set ${field} in ${documentCount(count)}`;
+        let value: string | null = null;
+        if (text === undefined) {
+            const type = (await database.request<FieldInfo[]>('fields', { collection })).find(({ name }) => name === field)?.type;
+            const typed = await vscode.window.showInputBox({
+                title, prompt: `The new value${type && type !== 'null' ? `, of type ${type}` : ''}. ${undoNote(canUndo)}`, ignoreFocusOut: true,
+            });
+            if (typed === undefined) return;
+            value = typed;
+        } else if (!await confirm(`${title} to null?`, undoNote(canUndo), 'Set to Null')) {
+            return;
+        }
+        const result = await withProgress(title, options =>
+            database.request<EditResult>('setFieldInMany', { collection, ...target, field, text: value }, options));
+        const same = count - result.count;
+        this.edited(database, collection, result, count, result.count
+            ? `Changed ${field} in ${documentCount(result.count)}${same && !result.isCancelled ? `; ${same.toLocaleString()} had the value already` : ''}.`
+            : `Every document had that value already.`);
+    }
+
+    /** Undoes or redoes a change to the documents of a collection: the given one, or the latest. */
+    async revert(database: Database, collection: string, redo: boolean, id?: number): Promise<void> {
+        const { count, skipped = 0, effect } = await withProgress(`${redo ? 'Redoing' : 'Undoing'} in ${collection}`, options =>
+            database.request<RevertResult>(redo ? 'redo' : 'undo', { collection, id }, options), false);
+        if (count === undefined) {
+            vscode.window.setStatusBarMessage(`Nothing to ${redo ? 'redo' : 'undo'} in ${collection}`, 4000);
+            return;
+        }
+        this.changed(database, collection);
+        const what = `${redo ? 'Redone' : 'Undone'}: ${documentCount(count)} ${effect === 'inserted' ? 'added back' : effect}`;
+        if (skipped) void vscode.window.showWarningMessage(`${what}. ${documentCount(skipped)} changed since and ${skipped === 1 ? 'was' : 'were'} left as is.`);
+        else vscode.window.setStatusBarMessage(`${what} in ${collection}`, 4000);
+    }
+
+    /** Shows what a change to many documents did, and offers to undo it. */
+    private edited(database: Database, collection: string, { count, undoId, isCancelled }: EditResult, total: number, message: string): void {
+        this.changed(database, collection);
+        const undo = 'Undo';
+        void vscode.window.showInformationMessage(isCancelled ? `Stopped after ${count.toLocaleString()} of ${documentCount(total)}.` : message,
+            ...(undoId === undefined ? [] : [undo])).then(async choice => {
+            if (choice !== undo) return;
+            try {
+                await this.revert(database, collection, false, undoId);
+            } catch (error) {
+                showError(error);
+            }
+        });
+    }
+
     // ── Import and export ────────────────────────────────────────────────────
 
     async import(node: NodeOf<'database'> | NodeOf<'collection'>): Promise<void> {
@@ -190,10 +254,10 @@ export class Commands implements GridActions {
     }
 
     async export({ database, collection }: NodeOf<'collection'>): Promise<void> {
-        await this.exportFrom(database, collection.name, { filter: '', sort: '', skip: 0 });
+        await this.exportFrom(database, collection.name, { filter: '', sort: '' });
     }
 
-    async exportFrom(database: Database, collection: string, { filter, sort }: Query): Promise<void> {
+    async exportFrom(database: Database, collection: string, { filter, sort }: Pick<Query, 'filter' | 'sort'>): Promise<void> {
         const format = await vscode.window.showQuickPick([
             { label: 'JSON', description: 'one array, indented', id: 'json', extension: 'json' },
             { label: 'NDJSON', description: 'one document per line, best for large collections', id: 'ndjson', extension: 'ndjson' },
@@ -283,6 +347,15 @@ export class Commands implements GridActions {
             },
         }).then(name => name?.trim());
     }
+}
+
+async function measure(database: Database, collection: string, target: Target): Promise<Measure> {
+    // The documents of a page are always few enough to undo.
+    return 'keys' in target ? { count: target.keys.length, canUndo: true } : await database.request<Measure>('measure', { collection, filter: target.filter });
+}
+
+function undoNote(canUndo: boolean): string {
+    return canUndo ? 'You can undo this until you close VS Code.' : 'This is too large to undo.';
 }
 
 function documentCount(count: number): string {

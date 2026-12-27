@@ -50,7 +50,6 @@ public sealed class FilterReader(Func<string, BsonType?> types)
 
     private BlqlFilter ReadCondition(string field, JsonElement condition)
     {
-        EnsureTopLevel(field);
         if (TryReadTyped(field, condition, out var equal)) return BlqlFilter.Eq(field, equal);
         if (condition.ValueKind != JsonValueKind.Object || !condition.EnumerateObject().Any()) return Delegate(field, condition);
 
@@ -85,16 +84,6 @@ public sealed class FilterReader(Func<string, BsonType?> types)
             }
         }
         return Delegate(field, new Dictionary<string, JsonElement> { [op.Name] = op.Value });
-    }
-
-    /// <summary>
-    /// Refuses paths into nested objects: BLQL looks for a field with that very name, finds none
-    /// and matches nothing, which would look like missing data.
-    /// </summary>
-    public static void EnsureTopLevel(string field)
-    {
-        if (field.Contains('.'))
-            throw new HostException(HostException.Invalid, $"{field}: BLQL cannot filter or sort by a field inside another one yet.");
     }
 
     /// <summary>Whether a value has a type that BLQL would not give it, and the value of that type.</summary>

@@ -13,6 +13,11 @@ export interface GridState {
     history: string[];
     /** Column widths the user set, in pixels. */
     widths: Record<string, number>;
+    /** Every column in the order the user gave them; missing until one is moved. */
+    order?: string[];
+    hidden?: string[];
+    /** Paths of the objects whose fields are shown as columns of their own. */
+    expanded?: string[];
 }
 
 export interface Query {
@@ -20,7 +25,13 @@ export interface Query {
     filter: string;
     sort: string;
     skip: number;
+    expand: string[];
 }
+
+/** The documents to change: these, or all that match a filter in BLQL. */
+export type Target = { keys: string[] } | { filter: string };
+
+export type ColumnCommand = 'hide' | 'expand' | 'collapse' | 'moveLeft' | 'moveRight' | 'reset';
 
 export type ToWebview =
     | { type: 'init'; state: GridState; pageSize: number; writable: boolean; platform: string }
@@ -34,7 +45,9 @@ export type ToWebview =
     /** The data changed; load the page again. */
     | { type: 'reload' }
     | { type: 'filterBy'; condition: string }
-    | { type: 'command'; command: 'openDocument' | 'editCell' | 'setNull' | 'copyValue' | 'copyDocuments' | 'duplicate' | 'delete' | 'filterEqual' | 'filterNotEqual'; id: string; field: string };
+    | { type: 'hidden'; hidden: string[] }
+    | { type: 'column'; command: ColumnCommand; field: string }
+    | { type: 'command'; command: 'openDocument' | 'editCell' | 'setNull' | 'setValue' | 'copyValue' | 'copyDocuments' | 'duplicate' | 'delete' | 'filterEqual' | 'filterNotEqual'; id: string; field: string };
 
 export type FromWebview =
     | { type: 'ready' }
@@ -43,7 +56,11 @@ export type FromWebview =
     | { type: 'setCell'; id: string; field: string; text: string | null; version: string }
     | { type: 'openDocument'; id: string; keepFocus: boolean }
     | { type: 'duplicate'; id: string }
-    | { type: 'delete'; ids: string[] }
+    | { type: 'delete'; target: Target }
+    /** Changes a field in many documents; without a text, the user is asked for it. */
+    | { type: 'setMany'; target: Target; field: string; text?: null }
+    | { type: 'revert'; redo: boolean }
+    | { type: 'chooseColumns'; columns: string[]; hidden: string[] }
     | { type: 'copyDocuments'; ids: string[] }
     | { type: 'copyValue'; id: string; field: string }
     | { type: 'filterBy'; id: string; field: string; equal: boolean }
