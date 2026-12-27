@@ -341,7 +341,7 @@ namespace BLite.SourceGenerators
                         bool nullableItem = IsNullableValueType(prop.CollectionItemType!);
                         if (nullableItem)
                             sb.AppendLine($"            {indent}    if (item == null) writer.WriteArrayNull({prop.Name.ToLower()}Index); else");
-                        sb.AppendLine($"            {indent}    writer.{arrayWriteMethod}({prop.Name.ToLower()}Index, item{(nullableItem ? ".Value" : "")});");
+                        sb.AppendLine($"            {indent}    writer.{arrayWriteMethod}({prop.Name.ToLower()}Index, {GetWriteCast(prop.CollectionItemType)}item{(nullableItem ? ".Value" : "")});");
                      }
                  }
                  sb.AppendLine($"            {indent}    {prop.Name.ToLower()}Index++;");
@@ -388,7 +388,7 @@ namespace BLite.SourceGenerators
                     bool nullableValue = IsNullableValueType(prop.DictionaryValueType ?? "string");
                     if (nullableValue)
                         sb.AppendLine($"            {indent}    if (kvp.Value == null) writer.WriteArrayNull({dictIdxVar}++); else");
-                    sb.AppendLine($"            {indent}    writer.{arrayValWriteMethod}({dictIdxVar}++, kvp.Value{(nullableValue ? ".Value" : "")});");
+                    sb.AppendLine($"            {indent}    writer.{arrayValWriteMethod}({dictIdxVar}++, {GetWriteCast(prop.DictionaryValueType)}kvp.Value{(nullableValue ? ".Value" : "")});");
                 }
                 else
                 {
@@ -422,7 +422,7 @@ namespace BLite.SourceGenerators
                             : $"entity.{prop.Name}";
                         sb.AppendLine($"            if (entity.{prop.Name} != null)");
                         sb.AppendLine($"            {{");
-                        sb.AppendLine($"                writer.{converterWriteMethod}(\"{fieldName}\", _converter_{prop.Name}.ConvertToProvider({valueAccess}));");
+                        sb.AppendLine($"                writer.{converterWriteMethod}(\"{fieldName}\", {GetWriteCast(prop.ProviderTypeName)}_converter_{prop.Name}.ConvertToProvider({valueAccess}));");
                         sb.AppendLine($"            }}");
                         sb.AppendLine($"            else");
                         sb.AppendLine($"            {{");
@@ -431,7 +431,7 @@ namespace BLite.SourceGenerators
                     }
                     else
                     {
-                        sb.AppendLine($"            writer.{converterWriteMethod}(\"{fieldName}\", _converter_{prop.Name}.ConvertToProvider(entity.{prop.Name}));");
+                        sb.AppendLine($"            writer.{converterWriteMethod}(\"{fieldName}\", {GetWriteCast(prop.ProviderTypeName)}_converter_{prop.Name}.ConvertToProvider(entity.{prop.Name}));");
                     }
                 }
                 else
@@ -492,7 +492,7 @@ namespace BLite.SourceGenerators
                             var valueAccess = isValueTypeNullable 
                                 ? $"entity.{prop.Name}.Value" 
                                 : $"entity.{prop.Name}";
-                            sb.AppendLine($"                writer.{writeMethod}(\"{fieldName}\", {valueAccess});");
+                            sb.AppendLine($"                writer.{writeMethod}(\"{fieldName}\", {GetWriteCast(prop.TypeName)}{valueAccess});");
                             sb.AppendLine($"            }}");
                             sb.AppendLine($"            else");
                             sb.AppendLine($"            {{");
@@ -501,7 +501,7 @@ namespace BLite.SourceGenerators
                         }
                         else
                         {
-                            sb.AppendLine($"            writer.{writeMethod}(\"{fieldName}\", entity.{prop.Name});");
+                            sb.AppendLine($"            writer.{writeMethod}(\"{fieldName}\", {GetWriteCast(prop.TypeName)}entity.{prop.Name});");
                         }
                     }
                     else
@@ -796,7 +796,7 @@ namespace BLite.SourceGenerators
                      var readMethod = GetPrimitiveReadMethod(new PropertyInfo { TypeName = prop.CollectionItemType! });
                       if (readMethod != null)
                       {
-                          var cast = (prop.CollectionItemType == "float" || prop.CollectionItemType == "Single") ? "(float)" : "";
+                          var cast = GetReadCast(prop.CollectionItemType);
                           var readArgs = IsCoercedReadMethod(readMethod) ? "(itemType)" : "()";
                           var nullItem = IsNullableValueType(prop.CollectionItemType!)
                               ? $"itemType == global::BLite.Bson.BsonType.Null ? default({QualifyType(prop.CollectionItemType!)}) : "
@@ -849,7 +849,7 @@ namespace BLite.SourceGenerators
                  var dictReadMethod2 = GetPrimitiveReadMethod(dictValProp2);
                  if (dictReadMethod2 != null)
                  {
-                     var castDict2 = (prop.DictionaryValueType == "float" || prop.DictionaryValueType == "Single") ? "(float)" : "";
+                     var castDict2 = GetReadCast(prop.DictionaryValueType);
                      var dictReadArgs2 = IsCoercedReadMethod(dictReadMethod2) ? $"({localVar}ValBsonType)" : "()";
                      sb.AppendLine($"                            if ({localVar}ValBsonType == global::BLite.Bson.BsonType.Null)");
                      sb.AppendLine($"                            {{");
@@ -883,12 +883,12 @@ namespace BLite.SourceGenerators
                          sb.AppendLine($"                        }}");
                          sb.AppendLine($"                        else");
                          sb.AppendLine($"                        {{");
-                         sb.AppendLine($"                            {localVar} = _converter_{prop.Name}.ConvertFromProvider(reader.{converterReadMethod}{converterReadArgs});");
+                         sb.AppendLine($"                            {localVar} = _converter_{prop.Name}.ConvertFromProvider({GetReadCast(prop.ProviderTypeName)}reader.{converterReadMethod}{converterReadArgs});");
                          sb.AppendLine($"                        }}");
                      }
                      else
                      {
-                         sb.AppendLine($"                        {localVar} = _converter_{prop.Name}.ConvertFromProvider(reader.{converterReadMethod}{converterReadArgs});");
+                         sb.AppendLine($"                        {localVar} = _converter_{prop.Name}.ConvertFromProvider({GetReadCast(prop.ProviderTypeName)}reader.{converterReadMethod}{converterReadArgs});");
                      }
                  }
                  else
@@ -957,9 +957,7 @@ namespace BLite.SourceGenerators
                     else
                     {
                     var propType = prop.TypeName.TrimEnd('?').Trim();
-                    var cast = (propType == "float" || propType == "Single" || propType == "System.Single") ? "(float)"
-                        : (propType == "byte" || propType == "Byte" || propType == "System.Byte") ? "(byte)"
-                        : "";
+                    var cast = GetReadCast(propType);
                     
                     // Handle nullable types and reference types (string) - check for null in BSON stream
                     if (prop.IsNullable || prop.TypeName == "string" || prop.TypeName == "String")
@@ -1234,6 +1232,34 @@ namespace BLite.SourceGenerators
             return "ObjectIdMapperBase<";
         }
 
+        /// <summary>
+        /// The C# keyword of an integer type other than int and long, or null for any other type.
+        /// These have no BSON type of their own: byte, sbyte, short and ushort are stored as Int32,
+        /// uint and ulong as Int64 (ulong bit for bit, as ulong enums are).
+        /// </summary>
+        private static string? GetSmallIntegerType(string? typeName) => typeName?.TrimEnd('?').Trim() switch
+        {
+            "byte" or "Byte" or "System.Byte" => "byte",
+            "sbyte" or "SByte" or "System.SByte" => "sbyte",
+            "short" or "Int16" or "System.Int16" => "short",
+            "ushort" or "UInt16" or "System.UInt16" => "ushort",
+            "uint" or "UInt32" or "System.UInt32" => "uint",
+            "ulong" or "UInt64" or "System.UInt64" => "ulong",
+            _ => null
+        };
+
+        /// <summary>
+        /// The cast from what the reader returns to the type of the property, item or dictionary
+        /// value; empty when none is needed.
+        /// </summary>
+        private static string GetReadCast(string? typeName) =>
+            typeName?.TrimEnd('?').Trim() is "float" or "Single" or "System.Single" ? "(float)"
+            : GetSmallIntegerType(typeName) is { } integerType ? $"({integerType})"
+            : "";
+
+        /// <summary>The cast to what the writer accepts: only ulong does not convert to long by itself.</summary>
+        private static string GetWriteCast(string? typeName) => GetSmallIntegerType(typeName) == "ulong" ? "(long)" : "";
+
         private static string? GetPrimitiveWriteMethod(PropertyInfo prop, bool allowKey = false)
         {
             var typeName = prop.TypeName;
@@ -1249,8 +1275,12 @@ namespace BLite.SourceGenerators
 
             var cleanType = typeName.TrimEnd('?').Trim();
 
+            if (GetSmallIntegerType(cleanType) is { } integerType)
+            {
+                if (allowKey && integerType != "byte") return null; // no index key for these as document ids
+                return integerType is "uint" or "ulong" ? "WriteInt64" : "WriteInt32";
+            }
             if (cleanType.EndsWith("Int32") || cleanType == "int") return "WriteInt32";
-            if (cleanType == "byte" || cleanType == "Byte" || cleanType == "System.Byte") return "WriteInt32";
             if (cleanType.EndsWith("Int64") || cleanType == "long") return "WriteInt64";
             if (cleanType.EndsWith("String") || cleanType == "string") return "WriteString";
             if (cleanType.EndsWith("Boolean") || cleanType == "bool") return "WriteBoolean";
@@ -1284,8 +1314,9 @@ namespace BLite.SourceGenerators
 
             var cleanType = typeName.TrimEnd('?').Trim();
 
+            if (GetSmallIntegerType(cleanType) is { } integerType)
+                return integerType is "uint" or "ulong" ? "ReadInt64Coerced" : "ReadInt32Coerced";
             if (cleanType.EndsWith("Int32") || cleanType == "int") return "ReadInt32Coerced";
-            if (cleanType == "byte" || cleanType == "Byte" || cleanType == "System.Byte") return "ReadInt32Coerced";
             if (cleanType.EndsWith("Int64") || cleanType == "long") return "ReadInt64Coerced";
             if (cleanType.EndsWith("String") || cleanType == "string") return "ReadString";
             if (cleanType.EndsWith("Boolean") || cleanType == "bool") return "ReadBoolean";
@@ -1322,7 +1353,7 @@ namespace BLite.SourceGenerators
             
             // Common value types
             if (cleanType.EndsWith("Int32") || cleanType == "int") return true;
-            if (cleanType == "byte" || cleanType == "Byte" || cleanType == "System.Byte") return true;
+            if (GetSmallIntegerType(cleanType) != null) return true;
             if (cleanType.EndsWith("Int64") || cleanType == "long") return true;
             if (cleanType.EndsWith("Boolean") || cleanType == "bool") return true;
             if (cleanType.EndsWith("Single") || cleanType == "float") return true;
@@ -1538,7 +1569,11 @@ namespace BLite.SourceGenerators
                 var rawType = GetRawTypeName(prop.TypeName);
                 var bsonField = prop.BsonFieldName;
 
-                if (isIndexed)
+                if (isIndexed && GetSmallIntegerType(rawType) != null)
+                {
+                    EmitTextKeyedPropertyMethods(sb, prop.Name, rawType, bsonField, isNullable);
+                }
+                else if (isIndexed)
                 {
                     EmitIndexedPropertyMethods(sb, prop.Name, rawType, bsonField, isString, isNullable);
                 }
@@ -1667,6 +1702,29 @@ namespace BLite.SourceGenerators
                 // For non-string nullable indexed types emit null checks separately
                 EmitNullCheckMethods(sb, p, f);
             }
+        }
+
+        /// <summary>
+        /// Emits the methods of <see cref="EmitIndexedPropertyMethods"/> for an indexed byte, short,
+        /// uint etc. Indexes hold these as text, whose order is not the numeric one, so every plan
+        /// scans the documents.
+        /// </summary>
+        private static void EmitTextKeyedPropertyMethods(StringBuilder sb, string p, string rawType, string f, bool isNullable)
+        {
+            const string Plan = "global::BLite.Core.Query.IndexQueryPlan";
+            const string Predicates = "global::BLite.Core.Query.BsonPredicateBuilder";
+            const string Indexes = "global::System.Collections.Generic.IEnumerable<global::BLite.Core.Indexing.CollectionIndexInfo> indexes";
+
+            sb.AppendLine($"        // ── {p}: indexed as text (BSON scan) ──────────────────────────────────");
+            foreach (var op in new[] { "Eq", "Gt", "Gte", "Lt", "Lte" })
+                sb.AppendLine($"        public static {Plan} {p}{op}({rawType} v, {Indexes}) => {Plan}.Scan({Predicates}.{op}(\"{f}\", v));");
+            sb.AppendLine($"        public static {Plan} {p}Between({rawType} lo, {rawType} hi, {Indexes}) => {Plan}.Scan({Predicates}.Between(\"{f}\", lo, hi));");
+            sb.AppendLine($"        public static {Plan} {p}In(global::System.Collections.Generic.IEnumerable<{rawType}> vs, {Indexes}) => {Plan}.Scan({Predicates}.In(\"{f}\", vs));");
+            foreach (var op in new[] { "Min", "Max" })
+                sb.AppendLine($"        public static global::BLite.Core.Query.IndexMinMax {p}{op}(global::System.Collections.Generic.IReadOnlyList<global::BLite.Core.Indexing.CollectionIndexInfo> indexes) => global::BLite.Core.Query.IndexMinMax.Scan(global::BLite.Core.Query.BsonAggregator.{op}(\"{f}\"));");
+            sb.AppendLine();
+
+            if (isNullable) EmitNullCheckMethods(sb, p, f);
         }
 
         /// <summary>

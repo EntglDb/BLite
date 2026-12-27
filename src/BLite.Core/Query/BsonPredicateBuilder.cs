@@ -120,6 +120,15 @@ public static class BsonPredicateBuilder
                 hasLong = true;
             }
 #endif
+            else if (obj is byte or sbyte or short or ushort)
+            {
+                items.Add(Convert.ToInt32(obj));
+            }
+            else if (obj is uint or ulong)
+            {
+                items.Add(obj is ulong u ? unchecked((long)u) : (long)(uint)obj);
+                hasLong = true;
+            }
             else
             {
                 items.Add(obj);

@@ -763,7 +763,12 @@ internal static class IndexOptimizer
                 // Extract full property path (supports nested properties like Address.City.Name)
                 var propertyPath = ExtractMemberPath(member, parameter);
                 if (propertyPath != null)
+                {
+                    // Keys of other types are text, not in the order of the values.
+                    if (!HasConverter(propertyPath, registry) && !IsIndexableValue(constant.Value) && !constant.Value!.GetType().IsEnum)
+                        return (null, null, ExpressionType.Default);
                     return (propertyPath, constant.Value, nodeType);
+                }
             }
             
             // Handle Convert (e.g. enum property compared to int constant)
