@@ -54,6 +54,9 @@ C-BSON:         [type][field_id: ushort][value]
 ```
 ┌────────────────────────────────────────────────┐
 │  [4 bytes] Document Size (int32 little-endian) │
+│            size field and terminator included  │
+├────────────────────────────────────────────────┤
+│  [Offset table, optional: see below]           │
 ├────────────────────────────────────────────────┤
 │  [Elements...]                                 │
 │    ┌──────────────────────────────────────┐    │
@@ -66,6 +69,29 @@ C-BSON:         [type][field_id: ushort][value]
 │  [1 byte] End of Document (0x00)               │
 └────────────────────────────────────────────────┘
 ```
+
+Field ids are defined by the dictionary of the database (RFC.md, section 3.7). A document cannot be read without it.
+
+### Offset Table (C-BSON v2)
+
+If the byte after the document size is `0xCB`, which is not a type code, an offset table comes before the elements:
+
+```
+Offset  Size       Field
+------  ---------  --------------------------
+0       4          Document size
+4       1          0xCB
+5       1          Count (u8)
+6       2          FirstId (u16): id of the first element of the document
+8       2 × Count  Offsets (u16)
+...                Elements
+```
+
+Offset number *i* is for the field with id `FirstId + i`. It counts from the start of the document (offset 0 above) to the type byte of the element. `0xFFFF` means that the table does not know the field: it may be absent, or lie beyond the first 64 KB.
+
+The table only makes it faster to find one field. It does not list every field: a field whose id is lower than `FirstId`, or not lower than `FirstId + Count`, is not in it. To know whether such a field exists, or to read the whole document, skip the table (8 + 2 × Count bytes from the start) and read the elements in order.
+
+Typed collections write the table in root documents. Nested documents, arrays, and documents of schema-less collections do not have one. A reader must accept both forms.
 
 ### Element Header Comparison
 
@@ -85,21 +111,48 @@ C-BSON:         [type][field_id: ushort][value]
 
 ### Type Codes
 
-C-BSON uses **standard BSON type codes** for broad compatibility:
+C-BSON uses **standard BSON type codes** for broad compatibility, plus one of its own (0x14). All numbers are little-endian:
 
-| Code | Type        | Description                          |
-|:-----|:------------|:-------------------------------------|
-| 0x01 | Double      | 64-bit IEEE 754 floating point       |
-| 0x02 | String      | UTF-8 string (int32 length + data + null) |
-| 0x03 | Document    | Embedded document                    |
-| 0x04 | Array       | Embedded array                       |
-| 0x05 | Binary      | Binary data (subtype + length + data)|
-| 0x07 | ObjectId    | 12-byte MongoDB-compatible ObjectId  |
-| 0x08 | Boolean     | 1 byte (0x00 or 0x01)               |
-| 0x09 | DateTime    | UTC milliseconds (int64)            |
-| 0x10 | Int32       | 32-bit signed integer               |
-| 0x12 | Int64       | 64-bit signed integer               |
-| 0x13 | Decimal128  | 128-bit decimal payload (BLite decimal-bits roundtrip) |
+| Code | Type           | Value                                                                       |
+|:-----|:---------------|:----------------------------------------------------------------------------|
+| 0x01 | Double         | 8 bytes, IEEE 754                                                           |
+| 0x02 | String         | int32 length, UTF-8 bytes, 0x00. The length counts the final 0x00           |
+| 0x03 | Document       | A nested document, with its own size and terminator                         |
+| 0x04 | Array          | Like a document, see [Arrays](#arrays)                                      |
+| 0x05 | Binary         | int32 length, 1 byte subtype (0), data. The length counts the data only     |
+| 0x07 | ObjectId       | 12 bytes, see below                                                         |
+| 0x08 | Boolean        | 1 byte, 0x00 or 0x01                                                        |
+| 0x09 | DateTime       | int64, milliseconds since 1970-01-01 UTC                                    |
+| 0x0A | Null           | No bytes                                                                    |
+| 0x10 | Int32          | 4 bytes                                                                     |
+| 0x12 | Int64          | 8 bytes                                                                     |
+| 0x13 | Decimal128     | 16 bytes, see below. **Not the IEEE 754 decimal128 of BSON**                |
+| 0x14 | DateTimeOffset | int64 as in DateTime, then int16 offset from UTC in minutes. BLite only     |
+
+BLite does not write the other BSON types.
+
+**Decimal128** holds a .NET `decimal`: a 96-bit integer (12 bytes, unsigned, little-endian), then an int32 with the scale in bits 16–23 and the sign in bit 31. The value is the integer divided by 10^scale. The scale is kept, so 1.5 and 1.50 have different bytes.
+
+**ObjectId** is an int32 timestamp in seconds and an int64 random number, **both little-endian**. MongoDB writes the timestamp big-endian: treat the 12 bytes as opaque, and do not expect them to sort by time.
+
+### .NET Types Without a Code of Their Own
+
+The element does not say that the value was one of these types. A reader in another language sees the stored type:
+
+| .NET type  | Stored as                                              |
+|:-----------|:-------------------------------------------------------|
+| `Guid`     | String, `00112233-4455-6677-8899-aabbccddeeff`         |
+| `TimeSpan` | Int64, units of 100 ns                                 |
+| `TimeOnly` | Int64, units of 100 ns since midnight                  |
+| `DateOnly` | Int32, days since 0001-01-01                           |
+| `float`    | Double                                                 |
+| `byte`     | Int32                                                  |
+| `enum`     | Int32, or Int64 if the enum is a `long` or `ulong`     |
+
+### Reserved Fields
+
+- `_id` is the document id, whatever the name of the property in the .NET type.
+- `_v` (Int32) is the last field of the documents of typed collections: the version of the schema that wrote the document.
 
 ---
 
@@ -107,7 +160,7 @@ C-BSON uses **standard BSON type codes** for broad compatibility:
 
 ### Bidirectional Dictionary
 
-C-BSON requires a **schema-driven key mapping** maintained in memory:
+C-BSON requires a mapping between field names and ids. Each database stores one, common to all its collections, in its dictionary pages (RFC.md, section 3.7), and keeps it in memory while open. Names are converted to lower case. Ids start at 101, in the order in which the names are first registered. The examples in this document use small ids for brevity.
 
 **Writer Side:**
 ```csharp
@@ -147,22 +200,7 @@ public class User
 
 ### Schema Storage
 
-Schema roots are stored in **Collection Metadata** (Page 1), while schema documents are serialized in **PageType.Schema** page chains and loaded on database open:
-
-```
-┌──────────────────────────────────────────┐
-│ Collection metadata                      │
-│   [SchemaRootPageId (uint)]              │
-├──────────────────────────────────────────┤
-│ Schema pages (PageType.Schema)           │
-│   [PageHeader (32)]                      │
-│   [Serialized BsonSchema document bytes] │
-│   [NextPageId -> continuation]           │
-├──────────────────────────────────────────┤
-│ Reader reconstructs:                     │
-│   [field-name <-> ushort-id dictionaries]│
-└──────────────────────────────────────────┘
-```
+Schemas describe the .NET type of a collection, version by version. They are stored in the schema pages of the collection (RFC.md, section 3.9). The dictionary is separate, and reading documents needs only the dictionary.
 
 ---
 
@@ -261,7 +299,7 @@ while (reader.Remaining > 0)
 
 ### Nested Documents
 
-Nested documents recursively use the same C-BSON format with their own field mappings:
+Nested documents recursively use the same C-BSON format and the same dictionary, without an offset table:
 
 ```csharp
 public class User
@@ -292,7 +330,7 @@ public class Address
 
 ### Arrays
 
-Arrays use positional keys encoded as raw `ushort` indices (not dictionary lookups):
+Each array element has two bytes in the place of the field id, normally its position as a raw `ushort`. They are not dictionary ids. Coordinates have other values there (see below), so a reader must skip these two bytes and take the elements in the order in which they are stored:
 
 ```csharp
 public class User
@@ -326,8 +364,8 @@ public (double Lat, double Lon) Location { get; set; }
 ```
 [0x04: Array]["location": field_id]
   [array_size: 4 bytes]
-  [0x01: Double][index: 0][8 bytes: latitude]
-  [0x01: Double][index: 1][8 bytes: longitude]
+  [0x01: Double][0x30 0x00][8 bytes: latitude]
+  [0x01: Double][0x31 0x00][8 bytes: longitude]
   [0x00: End]
 ```
 
@@ -398,7 +436,7 @@ var user = new User
 
 **C-BSON Wire Format (hex):**
 ```
-20 00 00 00                 // Document size: 32 bytes
+28 00 00 00                 // Document size: 40 bytes
 07 01 00                    // ObjectId, field 1 (_id)
   65 d3 c2 a1 f4 b8 e9 a2   // ObjectId bytes (12 total)
   c3 d4 e5 f6
@@ -414,7 +452,7 @@ var user = new User
 
 **Same document in standard BSON:**
 ```
-2d 00 00 00                 // Document size: 45 bytes (+13 bytes)
+2f 00 00 00                 // Document size: 47 bytes (+7 bytes)
 07 5f 69 64 00              // "_id\0" (4 bytes)
   65 d3 c2 a1 f4 b8 e9 a2
   c3 d4 e5 f6
@@ -427,9 +465,9 @@ var user = new User
 ```
 
 **Comparison:**
-- Standard BSON: 45 bytes
-- C-BSON: 32 bytes
-- **Reduction: 28% smaller**
+- Standard BSON: 47 bytes
+- C-BSON: 40 bytes
+- **Reduction: 15% smaller**. Longer field names save more
 
 ### Example 3: Nested Document
 
@@ -450,7 +488,7 @@ var user = new User
 ```
 ... // document header
 03 02 00                    // Document, field 2 (address)
-  23 00 00 00               // Nested doc size: 35 bytes
+  2b 00 00 00               // Nested doc size: 43 bytes
   02 03 00                  // String, field 3 (street)
     0c 00 00 00             // Length: 12
     31 32 33 20 4d 61 69 6e // "123 Main St\0"
@@ -471,9 +509,9 @@ var user = new User
 
 - **Type:** `ushort` (16-bit unsigned integer)
 - **Range:** 0 to 65,535
-- **Theoretical max:** 65,535 unique field names per schema hierarchy
+- **Theoretical max:** 65,435 unique field names per database, all collections included
 - **Practical limit:** ~1,000 fields for optimal performance
-- **Reserved IDs:** 0 is reserved (not used)
+- **Reserved IDs:** 0 to 100 are reserved (not used)
 
 ### Dictionary Overhead
 
@@ -493,10 +531,7 @@ When a schema evolves (fields added/removed/renamed):
 3. **Old documents remain readable** with old schema
 4. **Migration** can be applied lazily during read-modify-write cycles
 
-**Schema hash** ensures consistency:
-```csharp
-long schemaHash = schema.GetHash(); // Hash of all field names and types
-```
+**Schema hash:** `schema.GetHash()` compares schemas within one process. It is not stored, and its value changes from one process to the next.
 
 ---
 
@@ -505,9 +540,10 @@ long schemaHash = schema.GetHash(); // Hash of all field names and types
 ### BSON Type Compatibility
 
 C-BSON is **largely type-compatible** with standard BSON:
-- ✅ Same type codes (0x01-0x13)
-- ✅ Same value encoding (little-endian, IEEE 754, UTF-8)
+- ✅ Same type codes (0x01-0x13), plus 0x14 for DateTimeOffset
+- ✅ Same value encoding (little-endian, IEEE 754, UTF-8), except Decimal128
 - ✅ Same document structure (size prefix + elements + 0x00 terminator)
+- ❌ **Optional offset table** between the size and the elements
 - ❌ **Different element header format** (field ID vs. field name)
 - ⚠️ `Decimal128` currently preserves .NET `decimal` via 16-byte decimal bits for BLite roundtrip fidelity, not strict IEEE 754-2008 decimal128 interchange
 

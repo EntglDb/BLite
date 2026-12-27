@@ -1,0 +1,138 @@
+{
+  "description": "A typed collection: C-BSON v2 offset tables, schema pages, and secondary indexes whose keys end with the document id (null values are not indexed).",
+  "pageSize": 8192,
+  "collections": [
+    {
+      "name": "samples",
+      "documents": [
+        {"_id":{"int32":1},"name":{"string":"delta"},"nick":null,"big":{"int64":"1152921504606846976"},"ratio":{"double":"-1.5"},"price":{"decimal":"10.50"},"flag":{"bool":false},"createdat":{"dateTime":"86400000000"},"seenat":{"dateTimeOffset":{"utc":"1767317645000","offsetMinutes":90}},"token":{"string":"00112233-4455-6677-8899-aabbccddee0b"},"owner":{"objectId":"0102030405060708090A0B63"},"kind":{"int32":7},"maybecount":null,"span":{"int64":"-900000000"},"day":{"int32":739674},"time":{"int64":"863410000000"},"tags":{"array":[{"string":"x"},{"string":"tag1"}]},"address":{"document":{"street":{"string":"Via Roma"},"number":{"int32":1}}},"_v":{"int32":1}},
+        {"_id":{"int32":2},"name":{"string":"alpha"},"nick":{"string":"z"},"big":{"int64":"-1"},"ratio":{"double":"0"},"price":{"decimal":"-0.1"},"flag":{"bool":true},"createdat":{"dateTime":"172800000000"},"seenat":{"dateTimeOffset":{"utc":"1767317645000","offsetMinutes":90}},"token":{"string":"00112233-4455-6677-8899-aabbccddee0c"},"owner":{"objectId":"0102030405060708090A0B62"},"kind":{"int32":0},"maybecount":{"int32":3},"span":{"int64":"-900000000"},"day":{"int32":739674},"time":{"int64":"863410000000"},"tags":{"array":[{"string":"x"},{"string":"tag2"}]},"address":{"document":{"street":{"string":"Via Roma"},"number":{"int32":2}}},"_v":{"int32":1}},
+        {"_id":{"int32":3},"name":{"string":"Charlie"},"nick":{"string":"a"},"big":{"int64":"0"},"ratio":{"double":"Infinity"},"price":{"decimal":"10.5"},"flag":{"bool":false},"createdat":{"dateTime":"259200000000"},"seenat":{"dateTimeOffset":{"utc":"1767317645000","offsetMinutes":90}},"token":{"string":"00112233-4455-6677-8899-aabbccddee0d"},"owner":{"objectId":"0102030405060708090A0B61"},"kind":{"int32":1},"maybecount":{"int32":-3},"span":{"int64":"-900000000"},"day":{"int32":739674},"time":{"int64":"863410000000"},"tags":{"array":[{"string":"x"},{"string":"tag3"}]},"address":{"document":{"street":{"string":"Via Roma"},"number":{"int32":3}}},"_v":{"int32":1}},
+        {"_id":{"int32":4},"name":{"string":"école"},"nick":null,"big":{"int64":"-9223372036854775808"},"ratio":{"double":"NaN"},"price":{"decimal":"0"},"flag":{"bool":true},"createdat":{"dateTime":"345600000000"},"seenat":{"dateTimeOffset":{"utc":"1767317645000","offsetMinutes":90}},"token":{"string":"00112233-4455-6677-8899-aabbccddee0e"},"owner":{"objectId":"0102030405060708090A0B60"},"kind":{"int32":1},"maybecount":null,"span":{"int64":"-900000000"},"day":{"int32":739674},"time":{"int64":"863410000000"},"tags":{"array":[{"string":"x"},{"string":"tag4"}]},"address":{"document":{"street":{"string":"Via Roma"},"number":{"int32":4}}},"_v":{"int32":1}}
+      ],
+      "indexes": [
+        {
+          "name": "by_name",
+          "type": 1,
+          "unique": true,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"string":"Charlie"},"id":{"int32":3}},
+            {"value":{"string":"alpha"},"id":{"int32":2}},
+            {"value":{"string":"delta"},"id":{"int32":1}},
+            {"value":{"string":"école"},"id":{"int32":4}}
+          ]
+        },
+        {
+          "name": "by_nick",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"string":"a"},"id":{"int32":3}},
+            {"value":{"string":"z"},"id":{"int32":2}}
+          ]
+        },
+        {
+          "name": "by_big",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"int64":"-9223372036854775808"},"id":{"int32":4}},
+            {"value":{"int64":"-1"},"id":{"int32":2}},
+            {"value":{"int64":"0"},"id":{"int32":3}},
+            {"value":{"int64":"1152921504606846976"},"id":{"int32":1}}
+          ]
+        },
+        {
+          "name": "by_ratio",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"double":"NaN"},"id":{"int32":4}},
+            {"value":{"double":"-1.5"},"id":{"int32":1}},
+            {"value":{"double":"0"},"id":{"int32":2}},
+            {"value":{"double":"Infinity"},"id":{"int32":3}}
+          ]
+        },
+        {
+          "name": "by_price",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"decimal":"-0.1"},"id":{"int32":2}},
+            {"value":{"decimal":"0"},"id":{"int32":4}},
+            {"value":{"decimal":"10.50"},"id":{"int32":1}},
+            {"value":{"decimal":"10.5"},"id":{"int32":3}}
+          ]
+        },
+        {
+          "name": "by_created",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"dateTime":"86400000000"},"id":{"int32":1}},
+            {"value":{"dateTime":"172800000000"},"id":{"int32":2}},
+            {"value":{"dateTime":"259200000000"},"id":{"int32":3}},
+            {"value":{"dateTime":"345600000000"},"id":{"int32":4}}
+          ]
+        },
+        {
+          "name": "by_token",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"guid":"00112233-4455-6677-8899-aabbccddee0b"},"id":{"int32":1}},
+            {"value":{"guid":"00112233-4455-6677-8899-aabbccddee0c"},"id":{"int32":2}},
+            {"value":{"guid":"00112233-4455-6677-8899-aabbccddee0d"},"id":{"int32":3}},
+            {"value":{"guid":"00112233-4455-6677-8899-aabbccddee0e"},"id":{"int32":4}}
+          ]
+        },
+        {
+          "name": "by_owner",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"objectId":"0102030405060708090A0B60"},"id":{"int32":4}},
+            {"value":{"objectId":"0102030405060708090A0B61"},"id":{"int32":3}},
+            {"value":{"objectId":"0102030405060708090A0B62"},"id":{"int32":2}},
+            {"value":{"objectId":"0102030405060708090A0B63"},"id":{"int32":1}}
+          ]
+        },
+        {
+          "name": "by_kind",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"int64":"0"},"id":{"int32":2}},
+            {"value":{"int64":"1"},"id":{"int32":3}},
+            {"value":{"int64":"1"},"id":{"int32":4}},
+            {"value":{"int64":"7"},"id":{"int32":1}}
+          ]
+        },
+        {
+          "name": "by_maybe",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 1,
+          "entries": [
+            {"value":{"int32":-3},"id":{"int32":3}},
+            {"value":{"int32":3},"id":{"int32":2}}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "texts",
+      "documents": [],
+      "indexes": []
+    }
+  ]
+}

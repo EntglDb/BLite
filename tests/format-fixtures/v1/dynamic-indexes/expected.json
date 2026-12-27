@@ -1,0 +1,59 @@
+{
+  "description": "A schema-less index over values of every indexable type (KeyFormat 2).",
+  "pageSize": 8192,
+  "collections": [
+    {
+      "name": "mixed",
+      "documents": [
+        {"_id":{"int32":0},"v":null},
+        {"_id":{"int32":1},"v":{"bool":false}},
+        {"_id":{"int32":2},"v":{"bool":true}},
+        {"_id":{"int32":3},"v":{"int32":5}},
+        {"_id":{"int32":4},"v":{"int64":"5"}},
+        {"_id":{"int32":5},"v":{"double":"5.5"}},
+        {"_id":{"int32":6},"v":{"decimal":"5.25"}},
+        {"_id":{"int32":7},"v":{"decimal":"0.1"}},
+        {"_id":{"int32":8},"v":{"double":"0.1"}},
+        {"_id":{"int32":9},"v":{"int64":"9007199254740993"}},
+        {"_id":{"int32":10},"v":{"int64":"9007199254740992"}},
+        {"_id":{"int32":11},"v":{"double":"NaN"}},
+        {"_id":{"int32":12},"v":{"int64":"9223372036854775807"}},
+        {"_id":{"int32":13},"v":{"string":"text"}},
+        {"_id":{"int32":14},"v":{"string":""}},
+        {"_id":{"int32":15},"v":{"dateTime":"1767225600000"}},
+        {"_id":{"int32":16},"v":{"dateTimeOffset":{"utc":"1767225600001","offsetMinutes":60}}},
+        {"_id":{"int32":17},"v":{"objectId":"0102030405060708090A0B0C"}},
+        {"_id":{"int32":18},"v":{"array":[{"int32":1}]}}
+      ],
+      "indexes": [
+        {
+          "name": "by_v",
+          "type": 1,
+          "unique": false,
+          "keyFormat": 2,
+          "entries": [
+            {"value":null,"id":{"int32":0}},
+            {"value":{"string":""},"id":{"int32":14}},
+            {"value":{"bool":false},"id":{"int32":1}},
+            {"value":{"double":"NaN"},"id":{"int32":11}},
+            {"value":{"bool":true},"id":{"int32":2}},
+            {"value":{"objectId":"0102030405060708090A0B0C"},"id":{"int32":17}},
+            {"value":{"string":"text"},"id":{"int32":13}},
+            {"value":{"dateTime":"1767225600000"},"id":{"int32":15}},
+            {"value":{"dateTimeOffset":{"utc":"1767225600001","offsetMinutes":60}},"id":{"int32":16}},
+            {"value":{"decimal":"0.1"},"id":{"int32":7}},
+            {"value":{"double":"0.1"},"id":{"int32":8}},
+            {"value":{"int32":5},"id":{"int32":3}},
+            {"value":{"int64":"5"},"id":{"int32":4}},
+            {"value":{"decimal":"5.25"},"id":{"int32":6}},
+            {"value":{"double":"5.5"},"id":{"int32":5}},
+            {"value":{"int64":"9007199254740992"},"id":{"int32":10}},
+            {"value":{"int64":"9007199254740993"},"id":{"int32":9}},
+            {"value":{"int64":"9223372036854775807"},"id":{"int32":12}}
+          ],
+          "duplicateKeyOrder": "unspecified"
+        }
+      ]
+    }
+  ]
+}
