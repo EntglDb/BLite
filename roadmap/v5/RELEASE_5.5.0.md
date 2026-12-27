@@ -32,5 +32,5 @@ A VS Code extension that edits BLite databases, and the engine work it needed: B
 - [x] #362 — typed keys from the schema-less API — #364
 - [x] Compound indexes — #365
 - [x] Undo of deletions in collections with typed indexes, in the extension — #366
-- [ ] Release 5.5.0: tags `v5.5.0`, `studio-v5.5.0`, `vscode-v0.1.0`
-- [ ] After release: update the website
+- [x] Release 5.5.0 (2026-12-27): tags `v5.5.0`, `studio-v5.5.0`, `vscode-v0.1.0`
+- [x] After release: update the website — EntglDb/BLite.Website#10
