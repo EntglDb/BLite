@@ -910,8 +910,8 @@ namespace BLite.Shared
     /// </summary>
     public class UlongToInt64Converter : ValueConverter<ulong, long>
     {
-        public override long ConvertToProvider(ulong model) => (long)model;
-        public override ulong ConvertFromProvider(long provider) => (ulong)provider;
+        public override long ConvertToProvider(ulong model) => unchecked((long)model);
+        public override ulong ConvertFromProvider(long provider) => unchecked((ulong)provider);
     }
 
     // ========================================
