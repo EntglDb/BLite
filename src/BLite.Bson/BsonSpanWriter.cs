@@ -18,13 +18,14 @@ public ref struct BsonSpanWriter
     // ── C-BSON v2 offset table state ────────────────────────────────────────────
     // _offsetTableBasePos: absolute position in _buffer of offset[0].
     //   -1 = no offset table active for this writer instance.
-    // _offsetTableFieldIdMin: first fieldId in the contiguous range; 0xFFFF = not yet discovered.
     // _offsetTableCount: number of entries reserved in the table.
+    // _offsetTableFields: root fields written so far. Until EndDocument the table holds their
+    //   positions in the order they are written; it is then laid out by field ID.
     // _offsetPatchingDepth: 0 = no table / disabled; 1 = at root level (patch enabled);
     //   >1 = inside a nested sub-document (patching suspended).
     private int _offsetTableBasePos;
-    private ushort _offsetTableFieldIdMin;
     private byte _offsetTableCount;
+    private int _offsetTableFields;
     private int _offsetPatchingDepth;
 
     public BsonSpanWriter(Span<byte> buffer, IReadOnlyDictionary<string, ushort> keyMap)
@@ -33,8 +34,8 @@ public ref struct BsonSpanWriter
         _keyMap = keyMap;
         _position = 0;
         _offsetTableBasePos = -1;
-        _offsetTableFieldIdMin = 0xFFFF;
         _offsetTableCount = 0;
+        _offsetTableFields = 0;
         _offsetPatchingDepth = 0;
     }
 
@@ -78,14 +79,14 @@ public ref struct BsonSpanWriter
         // Write offset table header: [flag:1][fieldCount:1][fieldIdMin:2]
         _buffer[_position++] = 0xCB; // C-BSON v2 magic
         _buffer[_position++] = fieldCount;
-        // fieldIdMin is not yet known — placeholder 0xFFFF, patched on first WriteElementHeader.
+        // fieldIdMin is not yet known — placeholder 0xFFFF, patched by EndDocument.
         BinaryPrimitives.WriteUInt16LittleEndian(_buffer.Slice(_position, 2), 0xFFFF);
         _position += 2;
 
         // Reserve offset entries, all initialized to 0xFFFF (= absent).
         _offsetTableBasePos = _position;
         _offsetTableCount = fieldCount;
-        _offsetTableFieldIdMin = 0xFFFF;
+        _offsetTableFields = 0;
         for (int i = 0; i < fieldCount; i++)
         {
             BinaryPrimitives.WriteUInt16LittleEndian(_buffer.Slice(_position, 2), 0xFFFF);
@@ -106,28 +107,17 @@ public ref struct BsonSpanWriter
             throw new InvalidOperationException($"BSON Key '{name}' not found in dictionary cache. Ensure all keys are registered before serialization.");
         }
 
-        // Patch the offset table if we are at root level (depth == 1).
+        // Note the position of a root field (depth == 1) for the offset table. A position that does
+        // not fit in a ushort is left out: its field is found by the sequential scan.
         if (_offsetPatchingDepth == 1)
         {
-            if (_offsetTableFieldIdMin == 0xFFFF)
+            if (_offsetTableFields < _offsetTableCount && _position < 0xFFFF)
             {
-                // First field written: discover fieldIdMin and back-patch it.
-                _offsetTableFieldIdMin = id;
-                // fieldIdMin lives 2 bytes before _offsetTableBasePos.
                 BinaryPrimitives.WriteUInt16LittleEndian(
-                    _buffer.Slice(_offsetTableBasePos - 2, 2), id);
-            }
-
-            int idx = (int)id - (int)_offsetTableFieldIdMin;
-            if ((uint)idx < (uint)_offsetTableCount && _position <= ushort.MaxValue)
-            {
-                // Store the absolute buffer position of this element's type byte.
-                // Only written when position fits in a ushort; entries beyond 64 KB
-                // stay at their zero-initialised sentinel so the reader skips them.
-                BinaryPrimitives.WriteUInt16LittleEndian(
-                    _buffer.Slice(_offsetTableBasePos + idx * 2, 2),
+                    _buffer.Slice(_offsetTableBasePos + _offsetTableFields * 2, 2),
                     (ushort)_position);
             }
+            _offsetTableFields++;
         }
 
         _buffer[_position] = (byte)type;
@@ -358,7 +348,51 @@ public ref struct BsonSpanWriter
         WriteEndOfDocument();
         PatchDocumentSize(sizePosition);
         // Restore patching depth when returning from a sub-document.
-        if (_offsetPatchingDepth > 0) _offsetPatchingDepth--;
+        if (_offsetPatchingDepth > 0 && --_offsetPatchingDepth == 0)
+            LayOutOffsetTable();
+    }
+
+    /// <summary>
+    /// Turns the positions collected in the offset table into entries indexed by field ID. The table
+    /// covers as many consecutive IDs as it has entries, so it starts at the ID that brings in the most
+    /// fields: <c>_id</c>, with the lowest ID of all, is far from the others in most databases, and so
+    /// can be a name shared with another collection.
+    /// </summary>
+    private void LayOutOffsetTable()
+    {
+        var table = _buffer.Slice(_offsetTableBasePos, _offsetTableCount * 2);
+
+        // Field ID in the high half, position in the low half, sorted. Fields are written nearly in
+        // the order of their IDs, which is the best case of an insertion sort.
+        Span<uint> fields = stackalloc uint[Math.Min(_offsetTableFields, _offsetTableCount)];
+        int count = 0;
+        for (int i = 0; i < fields.Length; i++)
+        {
+            var position = BinaryPrimitives.ReadUInt16LittleEndian(table.Slice(i * 2, 2));
+            if (position == 0xFFFF) continue;
+
+            var field = (uint)BinaryPrimitives.ReadUInt16LittleEndian(_buffer.Slice(position + 1, 2)) << 16 | position;
+            int at = count++;
+            for (; at > 0 && fields[at - 1] > field; at--)
+                fields[at] = fields[at - 1];
+            fields[at] = field;
+        }
+
+        table.Fill(0xFF);
+        if (count == 0) return;
+
+        int first = 0, covered = 0;
+        for (int from = 0, to = 0; from < count; from++)
+        {
+            while (to < count && (fields[to] >> 16) - (fields[from] >> 16) < _offsetTableCount) to++;
+            if (to - from > covered) (first, covered) = (from, to - from);
+        }
+
+        // fieldIdMin lives 2 bytes before the entries.
+        var fieldIdMin = fields[first] >> 16;
+        BinaryPrimitives.WriteUInt16LittleEndian(_buffer.Slice(_offsetTableBasePos - 2, 2), (ushort)fieldIdMin);
+        foreach (var field in fields.Slice(first, covered))
+            BinaryPrimitives.WriteUInt16LittleEndian(table.Slice((int)((field >> 16) - fieldIdMin) * 2, 2), (ushort)field);
     }
 
     /// <summary>
