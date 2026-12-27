@@ -108,6 +108,9 @@ public sealed partial class DynamicCollection : IDisposable
         /// <summary>How to derive the typed keys, once known (see <see cref="ResolveTypedKeys"/>).</summary>
         public TypedKeySource? TypedKeys { get; set; }
 
+        /// <summary>The type to assume if neither the index nor its entries tell it (see <see cref="AssumeTypedKeyKinds"/>).</summary>
+        public TypedKeyKind? AssumedKind { get; set; }
+
         public uint RootPageId => BTree?.RootPageId ?? Vector?.RootPageId ?? Spatial?.RootPageId ?? FullText?.RootPageId ?? 0;
 
         public DynamicSecondaryIndex(BTreeIndex btree, string fieldPath, IndexOptions options)

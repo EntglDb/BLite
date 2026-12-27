@@ -192,6 +192,35 @@ public sealed class TypedIndexDynamicWriteTests : IDisposable
     }
 
     [Fact]
+    public async Task DeletedDocuments_CanBePutBackIntoAnEmptiedIndexOfAnEarlierRelease()
+    {
+        using (var db = new TiContext(DbPath))
+            await db.Docs.InsertBulkAsync([Doc(1, 1), Doc(2, 2), Doc(3, 3, nulls: true)]);
+        MarkAsEarlierRelease("ti_docs");
+
+        List<BsonDocument> deleted = [];
+        IReadOnlyDictionary<string, TypedKeyKind>? kinds;
+        using (var engine = new BLiteEngine(DbPath))
+        {
+            var docs = engine.GetOrCreateCollection("ti_docs", BsonIdType.Int32);
+            kinds = docs.GetTypedKeyKinds();
+            Assert.NotNull(kinds);
+            await foreach (var document in docs.FindAllAsync()) deleted.Add(document);
+            foreach (var document in deleted) Assert.True(await docs.DeleteAsync((BsonId)IdOf(document)));
+        }
+
+        using (var engine = new BLiteEngine(DbPath))
+        {
+            var docs = engine.GetOrCreateCollection("ti_docs", BsonIdType.Int32);
+            Assert.Null(docs.GetTypedKeyKinds());
+            docs.AssumeTypedKeyKinds(kinds);
+            foreach (var document in deleted) await docs.InsertAsync(Copy(docs, document));
+        }
+
+        using (var db = new TiContext(DbPath)) await AssertIndexesExactAsync(db, db.Docs);
+    }
+
+    [Fact]
     public async Task MissingField_IsIndexedAsTheMapperReadsIt()
     {
         var source = await StoredDocumentsAsync(Doc(4, 14));

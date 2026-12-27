@@ -16,6 +16,7 @@ public static partial class Operations
         var id = await collection.InsertAsync(document, ct);
         var stored = ToStored((await collection.FindByIdAsync(id, ct))!);
         undo.Add(collectionName, [new Change(stored.Id, null, stored.Version)]);
+        undo.RememberKeyKinds(collection);
         return stored;
     }
 
@@ -91,6 +92,8 @@ public static partial class Operations
         var collection = Open(engine, collectionName);
         var affected = new List<string>();
         await foreach (var document in FindManyAsync(collection, keys, filter, ct)) affected.Add(GetKey(document));
+        undo.RememberKeyKinds(collection);
+        var canRestore = CanRestore(collection);
 
         return await ChangeInBatchesAsync(undo, collectionName, affected, report, async batch =>
         {
@@ -99,20 +102,27 @@ public static partial class Operations
                 if (await collection.FindByIdAsync(DocumentKey.Parse(key), ct) is { } stored) changes.Add(new Change(key, stored, null));
             await collection.DeleteBulkAsync(changes.Select(change => DocumentKey.Parse(change.Key)).ToList(), CancellationToken.None);
             return changes;
-        }, ct);
+        }, ct, canRestore);
     }
 
     /// <summary>How many documents match a filter, and whether a change to all of them could be undone.</summary>
-    public static async Task<Measure> MeasureAsync(BLiteEngine engine, string collectionName, string? filter, CancellationToken ct)
+    public static async Task<Measure> MeasureAsync(BLiteEngine engine, string collectionName, IReadOnlyList<string>? keys, string? filter, CancellationToken ct)
     {
+        var collection = Open(engine, collectionName);
         long count = 0, size = 0;
-        await foreach (var document in FindManyAsync(Open(engine, collectionName), null, filter, ct))
+        await foreach (var document in FindManyAsync(collection, keys, filter, ct))
         {
             count++;
             size += document.Size;
         }
-        return new Measure(count, size <= UndoLog.MaxChangeSize);
+        return new Measure(count, size <= UndoLog.MaxChangeSize, CanRestore(collection));
     }
+
+    /// <summary>
+    /// Whether deleted documents could be put back. Not if the keys of one of the application's
+    /// indexes, a compound one for example, cannot be made without its classes.
+    /// </summary>
+    private static bool CanRestore(DynamicCollection collection) => collection.GetTypedKeyKinds() != null;
 
     /// <summary>
     /// Undoes or redoes a change. Documents that someone changed since are left alone. Returns
@@ -123,6 +133,7 @@ public static partial class Operations
     {
         if (undo.Find(collectionName, id, redo) is not { } entry) return null;
         var collection = Open(engine, collectionName);
+        undo.RecallKeyKinds(collection);
         var inverse = new List<Change>(entry.Changes.Count);
         foreach (var batch in entry.Changes.Chunk(BatchSize))
         {
@@ -153,9 +164,9 @@ public static partial class Operations
     }
 
     private static async Task<EditResult> ChangeInBatchesAsync(
-        UndoLog undo, string collectionName, List<string> keys, Action<long> report, Func<string[], Task<List<Change>>> change, CancellationToken ct)
+        UndoLog undo, string collectionName, List<string> keys, Action<long> report, Func<string[], Task<List<Change>>> change, CancellationToken ct, bool canUndo = true)
     {
-        List<Change>? changes = [];
+        List<Change>? changes = canUndo ? [] : null;
         long count = 0, size = 0;
         try
         {

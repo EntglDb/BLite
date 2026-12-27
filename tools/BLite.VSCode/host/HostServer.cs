@@ -156,7 +156,7 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
             case "query":
                 return await UseAsync(engine => Operations.QueryAsync(engine, p.RequiredCollection, p.Filter, p.Sort, p.Skip, p.Take, p.Expand ?? [], ct));
             case "measure":
-                return await UseAsync(engine => Operations.MeasureAsync(engine, p.RequiredCollection, p.Filter, ct));
+                return await UseAsync(engine => Operations.MeasureAsync(engine, p.RequiredCollection, p.Keys, p.Filter, ct));
             case "count":
                 return await UseAsync(engine => Operations.CountAsync(engine, p.RequiredCollection, p.Filter, ct));
             case "read":
