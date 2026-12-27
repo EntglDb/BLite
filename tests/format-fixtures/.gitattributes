@@ -1,0 +1,5 @@
+*.db binary
+*.idx binary
+*.wal binary
+*.json text eol=lf
+.slots -text

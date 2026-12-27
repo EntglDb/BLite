@@ -726,6 +726,7 @@ For in-depth technical details, see the complete specification documents:
 
 - **[RFC.md](https://github.com/EntglDb/BLite/blob/main/RFC.md)** - Full architectural specification covering storage engine, indexing, transactions, WAL protocol, and query processing
 - **[C-BSON.md](https://github.com/EntglDb/BLite/blob/main/C-BSON.md)** - Detailed wire format specification for BLite's Compressed BSON format, including hex dumps and performance analysis
+- **[Format fixtures](https://github.com/EntglDb/BLite/blob/main/tests/format-fixtures/README.md)** - Sample databases with their expected content, to check a reader written in another language
 
 ---
 

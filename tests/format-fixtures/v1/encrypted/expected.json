@@ -1,0 +1,14 @@
+{
+  "description": "One file encrypted with a passphrase (PBKDF2, 1000 iterations to keep tests fast).",
+  "pageSize": 8192,
+  "collections": [
+    {
+      "name": "docs",
+      "documents": [
+        {"_id":{"int32":1},"secret":{"string":"in clear nowhere"}}
+      ],
+      "indexes": []
+    }
+  ],
+  "passphrase": "format fixture passphrase"
+}

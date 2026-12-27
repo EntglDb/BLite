@@ -1,0 +1,16 @@
+{
+  "description": "The wal case with encryption: the log has its own salt and key. Committed changes that are only in the write-ahead log, followed by a torn record. Reading the main file alone gives other documents.",
+  "pageSize": 8192,
+  "collections": [
+    {
+      "name": "docs",
+      "documents": [
+        {"_id":{"int32":1},"s":{"string":"checkpointed"}},
+        {"_id":{"int32":2},"s":{"string":"replaced in the log"}},
+        {"_id":{"int32":4},"s":{"string":"only in the log"}}
+      ],
+      "indexes": []
+    }
+  ],
+  "passphrase": "format fixture passphrase"
+}

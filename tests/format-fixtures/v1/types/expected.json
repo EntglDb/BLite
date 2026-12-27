@@ -1,0 +1,39 @@
+{
+  "description": "Every C-BSON value type in schema-less documents, and the primary key types.",
+  "pageSize": 8192,
+  "collections": [
+    {
+      "name": "types",
+      "documents": [
+        {"_id":{"int32":1},"int32":{"int32":-7},"int64":{"int64":"9007199254740993"},"double":{"double":"0.1"},"decimal":{"decimal":"-12.340"},"bool":{"bool":true},"string":{"string":"perché 漢字 \uD83D\uDE80"},"empty":{"string":""},"nothing":null},
+        {"_id":{"int32":2},"double":{"double":"NaN"},"double2":{"double":"-Infinity"},"double3":{"double":"-0"},"decimal":{"decimal":"79228162514264337593543950335"},"int64":{"int64":"-9223372036854775808"}},
+        {"_id":{"int32":-3},"datetime":{"dateTime":"1767225600123"},"before1970":{"dateTime":"-1"},"datetimeoffset":{"dateTimeOffset":{"utc":"1767225600123","offsetMinutes":-330}},"objectid":{"objectId":"0102030405060708090A0B0C"},"binary":{"binary":{"subtype":0,"hex":"000102FF"}}},
+        {"_id":{"int32":4},"array":{"array":[{"int32":1},{"string":"two"},null,{"array":[{"bool":false}]}]},"none":{"array":[]},"nested":{"document":{"a":{"int32":1},"inner":{"document":{"b":{"string":"x"}}}}}}
+      ],
+      "indexes": []
+    },
+    {
+      "name": "string_ids",
+      "documents": [
+        {"_id":{"string":"a"}},
+        {"_id":{"string":"b"}}
+      ],
+      "indexes": []
+    },
+    {
+      "name": "int64_ids",
+      "documents": [
+        {"_id":{"int64":"-5"}},
+        {"_id":{"int64":"1099511627776"}}
+      ],
+      "indexes": []
+    },
+    {
+      "name": "objectid_ids",
+      "documents": [
+        {"_id":{"objectId":"090000000000000000000001"}}
+      ],
+      "indexes": []
+    }
+  ]
+}
