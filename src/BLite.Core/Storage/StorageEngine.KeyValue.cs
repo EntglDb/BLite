@@ -27,8 +27,11 @@ public sealed partial class StorageEngine
     /// <summary>Serialises structural mutations: new-page alloc, compaction.</summary>
     private readonly object _kvWriteLock = new();
 
-    /// <summary>Root directory page for KV (0 = not yet initialised).</summary>
+    /// <summary>First directory page for KV (0 = not yet initialised).</summary>
     private uint _kvRootPageId;
+
+    /// <summary>Last page of the directory chain, where new data pages are listed.</summary>
+    private uint _kvLastDirectoryPageId;
 
     // ── Initialisation ────────────────────────────────────────────────────────
 
@@ -46,27 +49,49 @@ public sealed partial class StorageEngine
         if (_kvRootPageId == 0)
             return; // No KV data yet — lazy init on first write
 
-        WarmUpKvIndex();
+        var directoryPages = ReadKvDirectory(out var mayHaveUnlistedPages);
+        var expiredKeys    = new HashSet<string>(StringComparer.Ordinal);
+        WarmUpKvIndex(expiredKeys);
+
+        if (mayHaveUnlistedPages)
+            RecoverUnlistedKvPages(directoryPages, expiredKeys);
     }
 
-    private void WarmUpKvIndex()
+    /// <summary>
+    /// Reads the IDs of the data pages from the chain of directory pages, and returns the IDs of
+    /// the directory pages. <paramref name="mayHaveUnlistedPages"/> is set when the only directory
+    /// page is full: releases up to 5.4 had no chain, and dropped the pages that did not fit (#361).
+    /// </summary>
+    private HashSet<uint> ReadKvDirectory(out bool mayHaveUnlistedPages)
     {
-        // Root page is a lightweight directory: each entry value is a 4-byte KV data page ID.
-        var dirBuf   = new byte[PageSize];
-        ReadPage(_kvRootPageId, null, dirBuf);
+        var directoryPages = new HashSet<uint>();
+        var dirBuf         = new byte[PageSize];
         ReadOnlySpan<byte> dirView = dirBuf;
-        var dirCount = KvPage.GetEntryCount(dirView);
 
-        for (int d = 0; d < dirCount; d++)
+        for (var pageId = _kvRootPageId; pageId != 0 && directoryPages.Add(pageId); pageId = KvPage.GetNextPageId(dirView))
         {
-            var dirSlot = KvPage.SlotAt(dirView, d);
-            if (KvPage.IsDeleted(dirSlot)) continue;
-            var pageIdBytes = KvPage.GetValueSpan(dirView, dirSlot);
-            if (pageIdBytes.Length < 4) continue;
-            var dataPageId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(pageIdBytes);
-            _kvPageIds.Add(dataPageId);
+            ReadPage(pageId, null, dirBuf);
+            _kvLastDirectoryPageId = pageId;
+
+            var count = KvPage.GetEntryCount(dirView);
+            for (int d = 0; d < count; d++)
+            {
+                var slot = KvPage.SlotAt(dirView, d);
+                if (KvPage.IsDeleted(slot)) continue;
+                var pageIdBytes = KvPage.GetValueSpan(dirView, slot);
+                if (pageIdBytes.Length < 4) continue;
+                _kvPageIds.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(pageIdBytes));
+            }
         }
 
+        mayHaveUnlistedPages = directoryPages.Count == 1 && KvPage.IsDirectoryFull(dirView);
+        return directoryPages;
+    }
+
+    /// <summary>Indexes the live entries of every data page. Keys whose entry has expired go to
+    /// <paramref name="expiredKeys"/>.</summary>
+    private void WarmUpKvIndex(HashSet<string>? expiredKeys = null)
+    {
         var dataBuf = new byte[PageSize];
         long now    = DateTime.UtcNow.Ticks;
         foreach (var pageId in _kvPageIds)
@@ -78,16 +103,112 @@ public sealed partial class StorageEngine
             {
                 var slot = KvPage.SlotAt(dataView, s);
                 if (KvPage.IsDeleted(slot)) continue;
-                if (KvPage.HasExpiry(slot))
-                {
-                    var exp = KvPage.GetExpiryTicks(dataView, slot);
-                    if (exp > 0 && now > exp) continue;
-                }
-                var keyBytes = KvPage.GetKeySpan(dataView, slot);
-                var key      = Encoding.UTF8.GetString(keyBytes);
-                _kvIndex[key] = new KvEntryLocation(pageId, s);
+                var key = Encoding.UTF8.GetString(KvPage.GetKeySpan(dataView, slot));
+                if (KvPage.IsExpired(dataView, slot, now))
+                    expiredKeys?.Add(key);
+                else
+                    _kvIndex[key] = new KvEntryLocation(pageId, s);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the data pages that releases up to 5.4 could not list in a full directory (#361),
+    /// indexes them and lists them in new directory pages. It reads the header of every page of the
+    /// file, once: afterwards the directory has a second page, even if nothing was found. A database
+    /// opened read-only gets the keys in memory only, at every open.
+    /// <para>
+    /// A key can be in several pages, because a key that was lost could be set again. A listed page
+    /// has the newer entry: with the old one known, setting the key would have deleted it. Among
+    /// the pages found here, the one with the higher ID was allocated later, unless it is a reused
+    /// free page. The older entries are deleted. An expired entry counts as well, or the older
+    /// value would come back.
+    /// </para>
+    /// </summary>
+    private void RecoverUnlistedKvPages(HashSet<uint> directoryPages, HashSet<string> expiredKeys)
+    {
+        var listed = new HashSet<uint>(_kvPageIds);
+        var found  = new List<uint>();
+        var buf    = new byte[PageSize];
+        ReadOnlySpan<byte> view = buf;
+
+        for (uint pageId = 1; pageId < PageCount; pageId++)
+        {
+            if (listed.Contains(pageId) || directoryPages.Contains(pageId)) continue;
+
+            // An encrypted file can hold pages that were never written, and these do not decrypt.
+            try { ReadPageHeader(pageId, null, buf.AsSpan(0, 32)); }
+            catch (System.Security.Cryptography.CryptographicException) { continue; }
+
+            var header = PageHeader.ReadFrom(view);
+            if (header.PageType != PageType.KeyValue || header.PageId != pageId) continue;
+
+            // A directory page that never got into the chain is not a data page.
+            ReadPage(pageId, null, buf);
+            if (KvPage.IsWellFormed(view) && !KvPage.IsDirectory(view))
+                found.Add(pageId);
+        }
+
+        long now = DateTime.UtcNow.Ticks;
+        for (int i = found.Count - 1; i >= 0; i--)
+        {
+            var pageId = found[i];
+            ReadPage(pageId, null, buf);
+            var count   = KvPage.GetEntryCount(view);
+            var changed = false;
+            for (ushort s = 0; s < count; s++)
+            {
+                var slot = KvPage.SlotAt(view, s);
+                if (KvPage.IsDeleted(slot)) continue;
+                var key = Encoding.UTF8.GetString(KvPage.GetKeySpan(view, slot));
+                if (_kvIndex.ContainsKey(key) || expiredKeys.Contains(key))
+                {
+                    KvPage.SoftDelete(buf, s);
+                    changed = true;
+                }
+                else if (KvPage.IsExpired(view, slot, now))
+                    expiredKeys.Add(key);
+                else
+                    _kvIndex[key] = new KvEntryLocation(pageId, s);
+            }
+            if (changed && !IsReadOnly)
+                WritePageImmediate(pageId, buf);
+        }
+        _kvPageIds.AddRange(found);
+
+        if (!IsReadOnly)
+            AppendKvDirectoryPages(found);
+    }
+
+    /// <summary>
+    /// Lists data pages in new directory pages, at least one. The chain is linked to the existing
+    /// directory last, so that a process that dies before then starts the recovery again.
+    /// </summary>
+    private void AppendKvDirectoryPages(List<uint> dataPageIds)
+    {
+        var firstId = AllocatePage();
+        var pageId  = firstId;
+        var buf     = new byte[PageSize];
+        KvPage.Initialize(buf, pageId);
+
+        foreach (var dataPageId in dataPageIds)
+        {
+            if (KvPage.TryAddDirectoryEntry(buf, dataPageId)) continue;
+
+            var nextId = AllocatePage();
+            KvPage.SetNextPageId(buf, nextId);
+            WritePageImmediate(pageId, buf);
+
+            pageId = nextId;
+            KvPage.Initialize(buf, pageId);
+            KvPage.TryAddDirectoryEntry(buf, dataPageId);
+        }
+        WritePageImmediate(pageId, buf);
+
+        ReadPage(_kvLastDirectoryPageId, null, buf);
+        KvPage.SetNextPageId(buf, firstId);
+        WritePageImmediate(_kvLastDirectoryPageId, buf);
+        _kvLastDirectoryPageId = pageId;
     }
 
     // ── Public KV primitives ─────────────────────────────────────────────────
@@ -366,6 +487,7 @@ public sealed partial class StorageEngine
         var dirBuf = new byte[PageSize];
         KvPage.Initialize(dirBuf, _kvRootPageId);
         WritePageImmediate(_kvRootPageId, dirBuf);
+        _kvLastDirectoryPageId = _kvRootPageId;
 
         // Persist root page ID in the file header via the struct field
         var headerBuf = new byte[PageSize];
@@ -382,17 +504,15 @@ public sealed partial class StorageEngine
         var pageBuf    = new byte[PageSize];
         KvPage.Initialize(pageBuf, dataPageId);
         WritePageImmediate(dataPageId, pageBuf);
+
+        // List the new data page in the last directory page, or in a new one when it is full
+        ReadPage(_kvLastDirectoryPageId, null, pageBuf);
+        if (KvPage.TryAddDirectoryEntry(pageBuf, dataPageId))
+            WritePageImmediate(_kvLastDirectoryPageId, pageBuf);
+        else
+            AppendKvDirectoryPages([dataPageId]);
+
         _kvPageIds.Add(dataPageId);
-
-        // Register the new data page in the directory page
-        var dirBuf  = new byte[PageSize];
-        ReadPage(_kvRootPageId, null, dirBuf);
-        var pageIdBytes = new byte[4];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(pageIdBytes, dataPageId);
-        var keyBytes = Encoding.UTF8.GetBytes($"p{dataPageId}");
-        KvPage.TryInsert(dirBuf, keyBytes, pageIdBytes, 0);
-        WritePageImmediate(_kvRootPageId, dirBuf);
-
         return dataPageId;
     }
 
