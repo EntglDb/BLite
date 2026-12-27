@@ -116,8 +116,9 @@ public sealed class BLiteEngine : IDisposable, ITransactionHolder
     /// <param name="kvOptions">Optional Key-Value store configuration.</param>
     /// <param name="baseConfig">
     /// Optional base page configuration (page size, growth block, lock timeouts).
-    /// Used as the base layout for master-key (server) mode; ignored in passphrase mode
-    /// (which always uses single-file <see cref="PageFileConfig.Default"/>).
+    /// Used as the base layout for master-key (server) mode. Passphrase mode always uses
+    /// single-file <see cref="PageFileConfig.Default"/> and takes only the lock timeouts and
+    /// <see cref="PageFileConfig.AllowMultiProcessAccess"/> from it.
     /// </param>
     public BLiteEngine(string databasePath, CryptoOptions crypto, BLiteKvOptions? kvOptions = null, PageFileConfig? baseConfig = null)
     {
@@ -145,7 +146,8 @@ public sealed class BLiteEngine : IDisposable, ITransactionHolder
             config = PageFileConfig.Default with
             {
                 CryptoProvider = new AesGcmCryptoProvider(crypto),
-                AllowMultiProcessAccess = baseConfig?.AllowMultiProcessAccess ?? false
+                AllowMultiProcessAccess = baseConfig?.AllowMultiProcessAccess ?? false,
+                LockTimeout = baseConfig?.LockTimeout ?? default
             };
         }
 

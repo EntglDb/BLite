@@ -1,0 +1,9 @@
+**
+!out/**/*.js
+!server/**/*.dll
+!server/**/*.json
+!media/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE.txt

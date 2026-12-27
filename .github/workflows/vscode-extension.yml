@@ -1,0 +1,106 @@
+name: "VS Code — Extension"
+
+# Tests the extension on pull requests; a vscode-v* tag also publishes it to the Marketplace.
+on:
+  push:
+    tags:
+      - "vscode-v[0-9]+.[0-9]+.[0-9]+"
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/BLite.VSCode/**"
+      - "tests/BLite.VSCode.Host.Tests/**"
+      - ".github/workflows/vscode-extension.yml"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # File locking, which the host relies on, differs between the two.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test the host
+        run: dotnet test tests/BLite.VSCode.Host.Tests -c Release --nologo
+      - name: Test the filter language
+        working-directory: tools/BLite.VSCode
+        run: |
+          npm ci
+          npm test
+      - name: Test the extension in VS Code
+        working-directory: tools/BLite.VSCode
+        shell: bash
+        env:
+          BLITE_TEST_DOWNLOAD: 1
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Ubuntu does not let Electron create its sandbox unless told to.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            xvfb-run -a npm run test:vscode
+          else
+            npm run test:vscode
+          fi
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/BLite.VSCode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check that the tag matches package.json
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "vscode-v$(node -p "require('./package.json').version")"
+      - run: npm ci
+      - run: npm run package -- -o blite.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: tools/BLite.VSCode/blite.vsix
+          if-no-files-found: error
+
+  # The only job that may publish; it runs nothing but the publishing tool.
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    environment: Production
+    permissions:
+      contents: read
+      id-token: write # Marketplace trusted publishing (OIDC)
+    defaults:
+      run:
+        working-directory: tools/BLite.VSCode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: tools/BLite.VSCode
+      - run: npx vsce publish --oidc --packagePath blite.vsix

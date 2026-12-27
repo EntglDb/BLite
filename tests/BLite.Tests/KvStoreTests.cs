@@ -333,4 +333,27 @@ public class KvStoreTests
         }
         finally { Cleanup(path); }
     }
+
+    [Fact]
+    public void ValueTooLargeForAPage_LeavesTheOldValue()
+    {
+        var path = TempDb();
+        try
+        {
+            using (var engine = new BLiteEngine(path))
+            {
+                engine.KvStore.Set("key", "old"u8);
+                // 16 KB pages, less the page's header and slot and the key.
+                var largest = new byte[16384 - 36 - 10 - 3];
+                Assert.Throws<InvalidOperationException>(() => engine.KvStore.Set("key", new byte[largest.Length + 1]));
+                Assert.Equal("old"u8.ToArray(), engine.KvStore.Get("key"));
+                engine.KvStore.Set("big", largest);
+            }
+
+            using var reopened = new BLiteEngine(path);
+            Assert.Equal("old"u8.ToArray(), reopened.KvStore.Get("key"));
+            Assert.Equal(16384 - 36 - 10 - 3, reopened.KvStore.Get("big")!.Length);
+        }
+        finally { Cleanup(path); }
+    }
 }

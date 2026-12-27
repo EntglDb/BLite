@@ -126,8 +126,9 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
     /// </param>
     /// <param name="kvOptions">Optional Key-Value store configuration.</param>
     /// <param name="baseConfig">
-    /// Optional base page configuration. Used as the base layout for master-key (server) mode;
-    /// ignored in passphrase mode (which always uses single-file <see cref="PageFileConfig.Default"/>).
+    /// Optional base page configuration. Used as the base layout for master-key (server) mode.
+    /// Passphrase mode always uses single-file <see cref="PageFileConfig.Default"/> and takes only
+    /// the lock timeouts and <see cref="PageFileConfig.AllowMultiProcessAccess"/> from it.
     /// </param>
     protected DocumentDbContext(string databasePath, CryptoOptions crypto, BLiteKvOptions? kvOptions = null, PageFileConfig? baseConfig = null)
     {
@@ -153,7 +154,9 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             // header, not a page header.
             config = PageFileConfig.Default with
             {
-                CryptoProvider = new AesGcmCryptoProvider(crypto)
+                CryptoProvider = new AesGcmCryptoProvider(crypto),
+                AllowMultiProcessAccess = baseConfig?.AllowMultiProcessAccess ?? false,
+                LockTimeout = baseConfig?.LockTimeout ?? default
             };
         }
 

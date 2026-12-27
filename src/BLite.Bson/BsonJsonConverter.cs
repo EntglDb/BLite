@@ -30,6 +30,7 @@ namespace BLite.Bson;
 ///   Double/Dec  → number
 ///   String      → string
 ///   DateTime    → ISO-8601 string ("2026-02-23T10:00:00Z")
+///   DateTimeOffset → ISO-8601 string with its offset ("2026-02-23T10:00:00.0000000+01:00")
 ///   Guid        → string ("xxxxxxxx-xxxx-...")
 ///   ObjectId    → string (24-char lowercase hex)
 ///   Timestamp   → number (Unix seconds)
@@ -282,6 +283,7 @@ public static class BsonJsonConverter
         if (val.IsDecimal)     { w.WriteNumberValue(val.AsDecimal);                         return; }
         if (val.IsString)      { w.WriteStringValue(val.AsString);                          return; }
         if (val.IsDateTime)    { w.WriteStringValue(val.AsDateTime.ToString("O"));          return; }
+        if (val.IsDateTimeOffset) { w.WriteStringValue(val.AsDateTimeOffset.ToString("O")); return; }
         if (val.IsGuid)        { w.WriteStringValue(val.AsGuid.ToString("D"));              return; }
         if (val.IsObjectId)    { w.WriteStringValue(val.AsObjectId.ToString());             return; }
         if (val.IsTimestamp)   { w.WriteNumberValue(val.AsTimestamp);                       return; }

@@ -133,6 +133,10 @@ internal static class KvPage
 
     // ─── Write helpers ────────────────────────────────────────────────────────
 
+    /// <summary>Whether an entry fits a page of <paramref name="pageSize"/> bytes that holds nothing else.</summary>
+    public static bool Fits(int pageSize, int keyLength, int valueLength, long expiryTicks)
+        => (long)keyLength + valueLength + (expiryTicks > 0 ? ExpirySize : 0) <= pageSize - SlotsStart - SlotSize;
+
     /// <summary>
     /// Tries to insert a new entry. Returns false when the page has insufficient space.
     /// Does not check for duplicate keys — the caller is responsible for deduplication.

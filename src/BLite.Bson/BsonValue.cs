@@ -230,8 +230,8 @@ public readonly struct BsonValue : IEquatable<BsonValue>
             case BsonType.Null:
                 writer.WriteNull(fieldName);
                 break;
-            case BsonType.Array when _refValue is (double lat, double lon):
-                writer.WriteCoordinates(fieldName, (lat, lon));
+            case BsonType.Array when _refValue is double[] { Length: 2 } point:
+                writer.WriteCoordinates(fieldName, (point[0], point[1]));
                 break;
             case BsonType.Array when _refValue is List<BsonValue> arr:
                 var arrPos = writer.BeginArray(fieldName);
@@ -289,6 +289,9 @@ public readonly struct BsonValue : IEquatable<BsonValue>
                 break;
             case BsonType.Null:
                 writer.WriteArrayNull(index);
+                break;
+            case BsonType.Array when _refValue is double[] { Length: 2 } point:
+                FromArray([FromDouble(point[0]), FromDouble(point[1])]).WriteToArray(ref writer, index);
                 break;
             case BsonType.Array when _refValue is List<BsonValue> arr:
                 writer.WriteArrayElementHeader(BsonType.Array, index);

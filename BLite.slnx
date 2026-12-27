@@ -27,8 +27,10 @@
     <Project Path="tests/BLite.Shared/BLite.Shared.csproj" Id="c1cb8033-8381-4f75-8a26-23ea9f8f8f4e" />
     <Project Path="tests/BLite.StressMonitor/BLite.StressMonitor.csproj" />
     <Project Path="tests/BLite.Tests/BLite.Tests.csproj" />
+    <Project Path="tests/BLite.VSCode.Host.Tests/BLite.VSCode.Host.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/BLite.Studio/BLite.Studio.csproj" />
+    <Project Path="tools/BLite.VSCode/host/BLite.VSCode.Host.csproj" />
   </Folder>
 </Solution>

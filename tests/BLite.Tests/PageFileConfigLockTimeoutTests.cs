@@ -1,3 +1,5 @@
+using BLite.Core;
+using BLite.Core.Encryption;
 using BLite.Core.Storage;
 
 namespace BLite.Tests;
@@ -25,6 +27,27 @@ public class PageFileConfigLockTimeoutTests
 
             using (var engine = new StorageEngine(Path.Combine(dir, "from.db"), new PageFileConfig { LockTimeout = LockTimeout.From(0, 0, 0) }))
                 Assert.Equal(LockTimeout.Immediate, engine.LockTimeout);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void EncryptedEngine_TakesTheLockTimeoutOfItsBaseConfig()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"blite_locktimeout_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var timeout = LockTimeout.From(1234, 5678);
+            foreach (var (name, crypto) in new[] { ("passphrase.db", new CryptoOptions("secret")), ("key.db", CryptoOptions.FromMasterKey(new byte[32])) })
+                using (var engine = new BLiteEngine(Path.Combine(dir, name), crypto, baseConfig: new PageFileConfig { LockTimeout = timeout }))
+                    Assert.Equal(timeout, engine.Storage.LockTimeout);
+
+            using (var engine = new BLiteEngine(Path.Combine(dir, "none.db"), new CryptoOptions("secret")))
+                Assert.Equal(LockTimeout.Default, engine.Storage.LockTimeout);
         }
         finally
         {
