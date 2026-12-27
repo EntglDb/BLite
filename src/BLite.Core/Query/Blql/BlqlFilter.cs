@@ -383,20 +383,20 @@ public abstract class BlqlFilter
 
     private sealed class CompareFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly CompareOp _op;
         private readonly BsonValue _value;
 
         public CompareFilter(string field, CompareOp op, BsonValue value)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _op = op;
             _value = value;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var docValue))
+            if (!_field.TryGetValue(document, out var docValue))
             {
                 // Field not present: only $ne matches (null != anything)
                 return _op == CompareOp.Ne;
@@ -407,7 +407,7 @@ public abstract class BlqlFilter
 
         internal override bool MatchesValue(string field, BsonValue value)
         {
-            if (_field != field) return false;
+            if (_field.Name != field) return false;
             return CompareValues(value);
         }
 
@@ -471,11 +471,11 @@ public abstract class BlqlFilter
             if (v is null) { candidate = default; return false; }
             candidate = _op switch
             {
-                CompareOp.Eq  => new IndexScanCandidate(_field, v, v),
-                CompareOp.Gt  => new IndexScanCandidate(_field, v, null),
-                CompareOp.Gte => new IndexScanCandidate(_field, v, null),
-                CompareOp.Lt  => new IndexScanCandidate(_field, null, v),
-                CompareOp.Lte => new IndexScanCandidate(_field, null, v),
+                CompareOp.Eq  => new IndexScanCandidate(_field.Name, v, v),
+                CompareOp.Gt  => new IndexScanCandidate(_field.Name, v, null),
+                CompareOp.Gte => new IndexScanCandidate(_field.Name, v, null),
+                CompareOp.Lt  => new IndexScanCandidate(_field.Name, null, v),
+                CompareOp.Lte => new IndexScanCandidate(_field.Name, null, v),
                 _             => default
             };
             return _op is CompareOp.Eq or CompareOp.Gt or CompareOp.Gte or CompareOp.Lt or CompareOp.Lte;
@@ -499,20 +499,20 @@ public abstract class BlqlFilter
 
     private sealed class InFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly BsonValue[] _values;
         private readonly bool _negate;
 
         public InFilter(string field, BsonValue[] values, bool negate)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _values = values;
             _negate = negate;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var docValue))
+            if (!_field.TryGetValue(document, out var docValue))
                 return _negate; // field absent: $in=false, $nin=true
 
             var found = _values.Any(v => BsonValueComparer.Compare(docValue, v) == 0);
@@ -521,7 +521,7 @@ public abstract class BlqlFilter
 
         internal override bool MatchesValue(string field, BsonValue value)
         {
-            if (_field != field) return false;
+            if (_field.Name != field) return false;
             var found = _values.Any(v => BsonValueComparer.Compare(value, v) == 0);
             return _negate ? !found : found;
         }
@@ -613,18 +613,18 @@ public abstract class BlqlFilter
 
     private sealed class ExistsFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly bool _exists;
 
         public ExistsFilter(string field, bool exists)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _exists = exists;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            var hasField = document.TryGetValue(_field, out var val) && !val.IsNull;
+            var hasField = _field.TryGetValue(document, out var val) && !val.IsNull;
             return _exists ? hasField : !hasField;
         }
 
@@ -634,18 +634,18 @@ public abstract class BlqlFilter
 
     private sealed class TypeFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly BsonType _bsonType;
 
         public TypeFilter(string field, BsonType bsonType)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _bsonType = bsonType;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             return val.Type == _bsonType;
         }
 
@@ -655,18 +655,18 @@ public abstract class BlqlFilter
 
     private sealed class RegexFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly Regex _regex;
 
         public RegexFilter(string field, Regex regex)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _regex = regex;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.String) return false;
             return _regex.IsMatch(val.AsString);
         }
@@ -679,18 +679,18 @@ public abstract class BlqlFilter
 
     private sealed class StartsWithFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly string _prefix;
 
         public StartsWithFilter(string field, string prefix)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _prefix = prefix;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.String) return false;
             return val.AsString.StartsWith(_prefix, StringComparison.Ordinal);
         }
@@ -701,18 +701,18 @@ public abstract class BlqlFilter
 
     private sealed class EndsWithFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly string _suffix;
 
         public EndsWithFilter(string field, string suffix)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _suffix = suffix;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.String) return false;
             return val.AsString.EndsWith(_suffix, StringComparison.Ordinal);
         }
@@ -723,18 +723,18 @@ public abstract class BlqlFilter
 
     private sealed class ContainsFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly string _substring;
 
         public ContainsFilter(string field, string substring)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _substring = substring;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.String) return false;
             return val.AsString.Contains(_substring, StringComparison.Ordinal);
         }
@@ -747,12 +747,12 @@ public abstract class BlqlFilter
 
     private sealed class ElemMatchFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly BlqlFilter _condition;
 
         public ElemMatchFilter(string field, BlqlFilter condition)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _condition = condition;
         }
 
@@ -760,7 +760,7 @@ public abstract class BlqlFilter
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.Array) return false;
 
             foreach (var item in val.AsArray)
@@ -775,7 +775,7 @@ public abstract class BlqlFilter
                 {
                     // Scalar array: use MatchesValue to evaluate the condition
                     // against the bare element value.
-                    if (_condition.MatchesValue(_field, item))
+                    if (_condition.MatchesValue(_field.Name, item))
                         return true;
                 }
             }
@@ -788,18 +788,18 @@ public abstract class BlqlFilter
 
     private sealed class SizeFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly int _size;
 
         public SizeFilter(string field, int size)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _size = size;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.Array) return false;
             return val.AsArray.Count == _size;
         }
@@ -810,18 +810,18 @@ public abstract class BlqlFilter
 
     private sealed class AllFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly BsonValue[] _values;
 
         public AllFilter(string field, BsonValue[] values)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _values = values;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (val.Type != BsonType.Array) return false;
             var arr = val.AsArray;
             return _values.All(required =>
@@ -839,20 +839,20 @@ public abstract class BlqlFilter
 
     private sealed class ModFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly long _divisor;
         private readonly long _remainder;
 
         public ModFilter(string field, long divisor, long remainder)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _divisor = divisor;
             _remainder = remainder;
         }
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             long numValue = val.Type switch
             {
                 BsonType.Int32 => val.AsInt32,
@@ -872,12 +872,12 @@ public abstract class BlqlFilter
 
     private sealed class GeoWithinFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly double _minLon, _minLat, _maxLon, _maxLat;
 
         public GeoWithinFilter(string field, double minLon, double minLat, double maxLon, double maxLat)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _minLon = minLon;
             _minLat = minLat;
             _maxLon = maxLon;
@@ -886,7 +886,7 @@ public abstract class BlqlFilter
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (!val.IsCoordinates) return false;
             var (lat, lon) = val.AsCoordinates;
             return lat >= _minLat && lat <= _maxLat &&
@@ -899,12 +899,12 @@ public abstract class BlqlFilter
 
     private sealed class GeoNearFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly double _lon, _lat, _maxDistanceKm;
 
         public GeoNearFilter(string field, double lon, double lat, double maxDistanceKm)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _lon = lon;
             _lat = lat;
             _maxDistanceKm = maxDistanceKm;
@@ -912,7 +912,7 @@ public abstract class BlqlFilter
 
         public override bool Matches(BsonDocument document)
         {
-            if (!document.TryGetValue(_field, out var val)) return false;
+            if (!_field.TryGetValue(document, out var val)) return false;
             if (!val.IsCoordinates) return false;
             var (docLat, docLon) = val.AsCoordinates;
             var distKm = Indexing.SpatialMath.DistanceKm(docLat, docLon, _lat, _lon);
@@ -927,7 +927,7 @@ public abstract class BlqlFilter
 
     private sealed class NearVectorFilter : BlqlFilter
     {
-        private readonly string _field;
+        private readonly FieldPath _field;
         private readonly float[] _vector;
         private readonly int _k;
         private readonly string? _metric;
@@ -935,7 +935,7 @@ public abstract class BlqlFilter
 
         public NearVectorFilter(string field, float[] vector, int k, string? metric, VectorMetric? parsedMetric)
         {
-            _field = field.ToLowerInvariant();
+            _field = new FieldPath(field);
             _vector = vector;
             _k = k;
             _metric = metric;
@@ -943,7 +943,7 @@ public abstract class BlqlFilter
         }
 
         /// <summary>The field name for the vector index.</summary>
-        public string Field => _field;
+        public string Field => _field.Name;
 
         /// <summary>The query vector.</summary>
         public float[] Vector => _vector;
