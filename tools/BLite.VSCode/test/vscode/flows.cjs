@@ -67,7 +67,7 @@ const collection = (database, name) => ({ kind: 'collection', database, collecti
 const count = (database, name, filter) => database.request('count', { collection: name, filter });
 
 async function waitFor(what, get) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 400; i++) {
         if (await get()) return;
         await new Promise(resolve => setTimeout(resolve, 50));
     }

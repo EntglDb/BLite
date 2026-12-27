@@ -27,6 +27,10 @@ public sealed class DatabaseConnection : IAsyncDisposable
     private const int KeyDerivationOffset = 6;
     private const byte MasterKeyDerivation = 2;
 
+    // By default a write gives up after half a second, which one sync of a busy disk can take.
+    // Here, waiting is better than failing halfway through a change to many documents.
+    private static readonly LockTimeout s_lockTimeout = LockTimeout.From(30_000, 30_000);
+
     private static readonly TimeSpan s_busyRetryDelay = TimeSpan.FromMilliseconds(100);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -85,8 +89,8 @@ public sealed class DatabaseConnection : IAsyncDisposable
                 $"'{System.IO.Path.GetFileName(System.IO.Path.ChangeExtension(path, ".wal"))}' of another database is in the same folder. Choose another name.");
 
         using var engine = string.IsNullOrEmpty(passphrase)
-            ? new BLiteEngine(path)
-            : new BLiteEngine(path, new CryptoOptions(passphrase));
+            ? new BLiteEngine(path, PageFileConfig.Default with { LockTimeout = s_lockTimeout })
+            : new BLiteEngine(path, new CryptoOptions(passphrase), baseConfig: new PageFileConfig { LockTimeout = s_lockTimeout });
     }
 
     /// <summary>
@@ -219,7 +223,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
             try
             {
                 return new BLiteEngine(path, new CryptoOptions(_passphrase),
-                    baseConfig: new PageFileConfig { AllowMultiProcessAccess = IsShared(System.IO.Path.ChangeExtension(path, ".wal")) });
+                    baseConfig: new PageFileConfig { AllowMultiProcessAccess = IsShared(System.IO.Path.ChangeExtension(path, ".wal")), LockTimeout = s_lockTimeout });
             }
             catch (CryptographicException ex)
             {
@@ -234,7 +238,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
             throw new HostException(HostException.NotBLite, $"'{name}' is not a BLite database.");
 
         var walPath = config.WalPath ?? System.IO.Path.ChangeExtension(path, ".wal");
-        return new BLiteEngine(path, config with { AllowMultiProcessAccess = IsShared(walPath) });
+        return new BLiteEngine(path, config with { AllowMultiProcessAccess = IsShared(walPath), LockTimeout = s_lockTimeout });
     }
 
     private BLiteEngine OpenWithMasterKey(string path, string name)
@@ -248,6 +252,7 @@ public sealed class DatabaseConnection : IAsyncDisposable
             return new BLiteEngine(path, CryptoOptions.FromMasterKey(key), baseConfig: DetectEncryptedPages(path) with
             {
                 AllowMultiProcessAccess = IsShared(PageFileConfig.Server(path).WalPath!),
+                LockTimeout = s_lockTimeout,
             });
         }
         catch (CryptographicException ex)
