@@ -156,6 +156,7 @@ internal static class IndexOptimizer
         // orders first ascending and last descending (#247). A key that can hold null is left to
         // the general path.
         if (CanHoldNull(keyMember)) return null;
+        if (!KeysSortLikeValues(keyMember.Type)) return null;
 
         var propName = keyMember.Member.Name;
 
@@ -169,6 +170,15 @@ internal static class IndexOptimizer
             IsOrderByOptimization = true
         };
     }
+
+    /// <summary>
+    /// True for the property types whose index keys are in the order of the values. The others are
+    /// keyed as text (short, uint, TimeSpan, DateOnly, ...) or, for Guid, as bytes in another order.
+    /// </summary>
+    private static bool KeysSortLikeValues(Type type)
+        => type.IsEnum || type == typeof(int) || type == typeof(long) || type == typeof(double) || type == typeof(float)
+           || type == typeof(decimal) || type == typeof(string) || type == typeof(bool) || type == typeof(DateTime)
+           || type == typeof(DateTimeOffset) || type == typeof(ObjectId);
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<MemberInfo, bool> _annotatedNotNull = new();
 
@@ -764,8 +774,8 @@ internal static class IndexOptimizer
                 var propertyPath = ExtractMemberPath(member, parameter);
                 if (propertyPath != null)
                 {
-                    // Keys of other types are text, not in the order of the values.
-                    if (!HasConverter(propertyPath, registry) && !IsIndexableValue(constant.Value) && !constant.Value!.GetType().IsEnum)
+                    // Keys of other types are text, not in the order of the values. A float is keyed as a double.
+                    if (!HasConverter(propertyPath, registry) && !IsIndexableValue(constant.Value) && constant.Value is not float && !constant.Value!.GetType().IsEnum)
                         return (null, null, ExpressionType.Default);
                     return (propertyPath, constant.Value, nodeType);
                 }
@@ -844,6 +854,10 @@ internal static class IndexOptimizer
                 try
                 {
                     var val = EvaluateExpression<object>(equalsCall.Arguments[0]);
+                    // int.Equals(object) is false for a boxed long of the same value.
+                    if (val != null && !HasConverter(propertyPath, registry)
+                        && val.GetType() != (Nullable.GetUnderlyingType(equalsOnMember.Type) ?? equalsOnMember.Type))
+                        return (null, null, ExpressionType.Default);
                     val = TryApplyConverter(propertyPath, val, registry);
                     if (IsIndexableValue(val))
                         return (propertyPath, val, ExpressionType.Equal);
@@ -1052,6 +1066,9 @@ internal static class IndexOptimizer
         {
             // NaN has no place in key order: no comparison with it is true.
             if (value is double dn && double.IsNaN(dn) || value is float fn && float.IsNaN(fn))
+                return false;
+            // (float)x.Double == f also matches other values of the property.
+            if (target == typeof(double) && (Nullable.GetUnderlyingType(comparisonType) ?? comparisonType) == typeof(float))
                 return false;
             if (target == typeof(double) || target == typeof(float))
                 return value is double or float;

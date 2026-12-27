@@ -175,7 +175,9 @@ internal static class BsonExpressionEvaluator
                 var bsonName    = FieldName(equalsOnMember);
 
                 var (ok, value) = TryEvaluate(mc.Arguments[0]);
-                if (ok && IsKnownBsonPrimitive(value?.GetType()))
+                // int.Equals(object) is false for a boxed long of the same value.
+                if (ok && IsKnownBsonPrimitive(value?.GetType())
+                    && value!.GetType() == (Nullable.GetUnderlyingType(equalsOnMember.Type) ?? equalsOnMember.Type))
                     return CreatePredicate(bsonName, value, ExpressionType.Equal, keyMap);
 
                 // Try ValueObject → provider conversion

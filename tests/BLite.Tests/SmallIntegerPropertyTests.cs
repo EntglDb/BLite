@@ -90,6 +90,10 @@ public sealed class SmallIntegerPropertyTests : IDisposable
             Assert.Equal(Items.Select(x => x.Id), (await items.AsQueryable().OrderBy(x => x.ShortValue).ToListAsync()).Select(x => x.Id));
             Assert.Equal(Items.Select(x => x.Id), (await items.AsQueryable().OrderBy(x => x.UIntValue).ToListAsync()).Select(x => x.Id));
             Assert.Equal(Items.Select(x => x.Id).Reverse(), (await items.AsQueryable().OrderByDescending(x => x.UShortValue).ToListAsync()).Select(x => x.Id));
+            Assert.Equal([1, 2, 3, 4], (await items.AsQueryable().OrderBy(x => x.ByteValue).Take(4).ToListAsync()).Select(x => x.Id));
+            Assert.Equal([12, 11, 10, 9], (await items.AsQueryable().OrderByDescending(x => x.ShortValue).Take(4).ToListAsync()).Select(x => x.Id));
+            Assert.Equal([3, 4, 5, 6], (await items.AsQueryable().OrderBy(x => x.SByteValue).Skip(2).Take(4).ToListAsync()).Select(x => x.Id));
+            Assert.Equal([1, 2, 3, 4], (await items.AsQueryable().OrderBy(x => x.ULongValue).Take(4).ToListAsync()).Select(x => x.Id));
             Assert.Equal(26, await items.AsQueryable().MaxAsync(x => x.ShortValue));
             Assert.Equal((byte)20, await items.AsQueryable().MinAsync(x => x.ByteValue));
         }
