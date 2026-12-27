@@ -460,7 +460,7 @@ Schemas are not needed to read documents: every C-BSON element carries its type.
 
 ### 3.10 Key-Value Pages
 
-The key-value store uses pages of type 13. `KvRootPageId` of page 0 is a **directory** page with one entry per data page: the key is `p` followed by the page id in decimal, the value is the page id (u32). Directory and data pages have the same layout:
+The key-value store uses pages of type 13. `KvRootPageId` of page 0 is a **directory** page with one entry per data page: the key is `p` followed by the page id in decimal, the value is the page id (u32). From 5.5 the directory can be a chain of pages, linked by `NextPageId` and ending with 0, once one page is not enough for all the entries. Directory and data pages have the same layout:
 
 ```
 Offset  Size        Field
@@ -475,6 +475,8 @@ Entry:  [key, UTF-8][value][i64 expiry, only if flag 2]
 ```
 
 Flags: 1 deleted, 2 has an expiry. The expiry is in .NET ticks, UTC. An entry past its expiry may still be in the file: treat it as absent.
+
+Up to 5.4 the directory had only its first page. When that page was full, new data pages were left out of it, so their keys could not be found after the database was closed. BLite 5.5 finds these pages, of type 13 and not in the directory, and lists them the first time it opens the file. If a key is then in more than one page, the entry of a page that was already in the directory is the current one.
 
 ### 3.11 Time Series Pages
 

@@ -383,12 +383,13 @@ internal sealed class SpecReader
     public List<KeyValue> KeyValues()
     {
         var result = new List<KeyValue>();
-        var root = U32(Page(0), 27);
-        if (root == 0) return result;
-        foreach (var (key, value, _) in KvPage(Page(root)))
+        for (var directory = U32(Page(0), 27); directory != 0; directory = U32(Page(directory), 7))
         {
-            if (!key.StartsWith('p')) continue;
-            result.AddRange(KvPage(Page(U32(value, 0))));
+            foreach (var (key, value, _) in KvPage(Page(directory)))
+            {
+                if (!key.StartsWith('p')) continue;
+                result.AddRange(KvPage(Page(U32(value, 0))));
+            }
         }
         return result;
     }
