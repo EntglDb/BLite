@@ -2,3 +2,6 @@ out/
 server/
 *.vsix
 .vscode-test/
+
+# The publishing workflow installs exactly these versions.
+!package-lock.json

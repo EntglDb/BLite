@@ -6,6 +6,7 @@
   "publisher": "EntglDb",
   "license": "MIT",
   "private": true,
+  "preview": true,
   "icon": "media/icon.png",
   "galleryBanner": {
     "color": "#0f0f0f",
