@@ -12,7 +12,9 @@ public sealed partial class StorageEngine
     private readonly ConcurrentDictionary<string, ushort> _dictionaryCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<ushort, string> _dictionaryReverseCache = new();
     private uint _dictionaryRootPageId;
-    private ushort _nextDictionaryId;
+    // One past the highest id in use. An int, not a ushort: past the last id it must stay out of
+    // range, instead of wrapping round to ids that belong to other names (the first is "_id").
+    private int _nextDictionaryId;
     
     // Lock for dictionary modifications (simple lock for now, could be RW lock)
     private readonly object _dictionaryLock = new();
@@ -87,7 +89,7 @@ public sealed partial class StorageEngine
             if (val > maxId) maxId = val;
         }
         if (maxId >= _nextDictionaryId)
-            _nextDictionaryId = (ushort)(maxId + 1);
+            _nextDictionaryId = maxId + 1;
         if (added)
             _frozenKeyMapCache = null; // invalidate snapshot
     }
@@ -150,7 +152,7 @@ public sealed partial class StorageEngine
 
                 // Keep _nextDictionaryId beyond the highest imported ID.
                 if (id >= _nextDictionaryId)
-                    _nextDictionaryId = (ushort)(id + 1);
+                    _nextDictionaryId = id + 1;
             }
             _frozenKeyMapCache = null; // invalidate snapshot after bulk import
         }
@@ -195,8 +197,13 @@ public sealed partial class StorageEngine
             // So in-memory cache is authoritative after load.
             
             // Generate New ID
-            ushort nextId = _nextDictionaryId;
-            if (nextId == 0) nextId = DictionaryPage.ReservedValuesEnd + 1; // Should be init, but safety
+            if (_nextDictionaryId == 0) _nextDictionaryId = DictionaryPage.ReservedValuesEnd + 1; // Should be init, but safety
+            if (_nextDictionaryId > ushort.MaxValue)
+                throw new InvalidOperationException(
+                    $"Cannot register the field name '{key}': the database already has " +
+                    $"{ushort.MaxValue - DictionaryPage.ReservedValuesEnd} distinct field names, the most it can hold. " +
+                    "Store values that vary from document to document as values, not as field names or dictionary keys.");
+            ushort nextId = (ushort)_nextDictionaryId;
 
             // Insert into Page
             // usage of default(ulong) or null transaction? 
