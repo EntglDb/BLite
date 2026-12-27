@@ -823,7 +823,7 @@
     "build": "npm run compile && npm run host",
     "test": "npm run compile && node --test \"test/*.test.mjs\"",
     "test:vscode": "npm run build && node test/vscode/run.mjs",
-    "package": "npm run build && vsce package --no-dependencies"
+    "package": "npm run build && vsce package --no-dependencies --baseContentUrl https://github.com/EntglDb/BLite/blob/HEAD/tools/BLite.VSCode --baseImagesUrl https://github.com/EntglDb/BLite/raw/HEAD/tools/BLite.VSCode"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
