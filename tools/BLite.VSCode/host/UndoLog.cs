@@ -1,4 +1,6 @@
 using BLite.Bson;
+using BLite.Core;
+using BLite.Core.Indexing;
 
 namespace BLite.VSCode.Host;
 
@@ -17,6 +19,7 @@ public sealed class UndoLog
     // The latest last.
     private readonly List<Entry> _undo = [];
     private readonly List<Entry> _redo = [];
+    private readonly Dictionary<string, IReadOnlyDictionary<string, TypedKeyKind>> _keyKinds = [];
     private int _nextId = 1;
 
     /// <param name="Before">The document before the change; <c>null</c> if the change inserted it.</param>
@@ -54,6 +57,22 @@ public sealed class UndoLog
             (redo ? _redo : _undo).Remove(entry);
             if (inverse.Count > 0) Push(redo ? _undo : _redo, entry.Collection, inverse);
         }
+    }
+
+    /// <summary>
+    /// Keeps the types of an application's indexes, which putting deleted documents back needs and
+    /// an emptied index may not tell any more.
+    /// </summary>
+    public void RememberKeyKinds(DynamicCollection collection)
+    {
+        if (collection.GetTypedKeyKinds() is not { Count: > 0 } kinds) return;
+        lock (_lock) _keyKinds[collection.Name] = kinds;
+    }
+
+    public void RecallKeyKinds(DynamicCollection collection)
+    {
+        lock (_lock)
+            if (_keyKinds.TryGetValue(collection.Name, out var kinds)) collection.AssumeTypedKeyKinds(kinds);
     }
 
     /// <summary>Drops the changes of a collection that was deleted or emptied.</summary>

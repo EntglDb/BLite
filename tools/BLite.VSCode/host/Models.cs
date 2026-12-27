@@ -38,7 +38,9 @@ public sealed record KeyValueEntry(string Key, int Size, string Text, bool IsBin
 /// <param name="IsCancelled">Whether it was cancelled after changing <paramref name="Count"/> documents.</param>
 public sealed record EditResult(long Count, int? UndoId, bool IsCancelled);
 
-public sealed record Measure(long Count, bool CanUndo);
+/// <param name="CanUndo">Whether the documents are small enough to keep for undoing.</param>
+/// <param name="CanRestore">Whether they could be put back after deleting them.</param>
+public sealed record Measure(long Count, bool CanUndo, bool CanRestore);
 
 /// <param name="Skipped">Documents left alone because someone changed them since.</param>
 /// <param name="Effect">What happened to the documents: inserted, deleted or changed.</param>

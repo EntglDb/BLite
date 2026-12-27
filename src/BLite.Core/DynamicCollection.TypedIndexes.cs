@@ -69,15 +69,20 @@ public sealed partial class DynamicCollection
         TypedKeyKind kind;
         if (samples == 0)
         {
-            // Nothing to compare with: only a recorded type is certain.
-            if (recorded == null) return null;
-            kind = recorded.Value;
+            // Nothing to compare with: only a recorded type, or one known from before, is certain.
+            if ((recorded ?? idx.AssumedKind) is not { } known) return null;
+            kind = known;
         }
         else
         {
             var best = matches.Max();
-            if (best * 100 < samples * MinTypedKeyMatchPercent || matches.Count(m => m == best) != 1) return null;
-            kind = candidates[Array.IndexOf(matches, best)];
+            if (best * 100 < samples * MinTypedKeyMatchPercent) return null;
+            if (matches.Count(m => m == best) == 1)
+                kind = candidates[Array.IndexOf(matches, best)];
+            else if (idx.AssumedKind is { } assumed && Array.IndexOf(candidates, assumed) is >= 0 and var i && matches[i] == best)
+                kind = assumed;
+            else
+                return null;
         }
 
         var dot = idx.FieldPath.LastIndexOf('.');
@@ -87,6 +92,32 @@ public sealed partial class DynamicCollection
             MissingIsDefault = IsNotNullable(idx.FieldPath),
             Parent = dot < 0 ? null : new FieldPath(idx.FieldPath[..dot])
         };
+    }
+
+    /// <summary>
+    /// The type of the keys of each typed index, by index name. <c>null</c> if one cannot be told:
+    /// then this API cannot insert documents, not even one it has just deleted.
+    /// </summary>
+    internal IReadOnlyDictionary<string, TypedKeyKind>? GetTypedKeyKinds()
+    {
+        var kinds = new Dictionary<string, TypedKeyKind>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, idx) in _secondaryIndexes)
+        {
+            if (!idx.HasTypedKeys) continue;
+            if (ResolveTypedKeys(idx, 0) is not { } source) return null;
+            kinds[name] = source.Kind;
+        }
+        return kinds;
+    }
+
+    /// <summary>
+    /// Passes on what <see cref="GetTypedKeyKinds"/> told earlier. In a file of 5.4 or earlier only
+    /// the entries tell the type, so once the last document is deleted nothing does.
+    /// </summary>
+    internal void AssumeTypedKeyKinds(IReadOnlyDictionary<string, TypedKeyKind> kinds)
+    {
+        foreach (var (name, kind) in kinds)
+            if (_secondaryIndexes.TryGetValue(name, out var idx) && idx.HasTypedKeys) idx.AssumedKind = kind;
     }
 
     /// <summary>Whether the schema the typed collection stored says that a field is never null.</summary>

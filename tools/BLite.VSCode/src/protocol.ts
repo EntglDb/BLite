@@ -78,6 +78,8 @@ export interface EditResult {
 export interface Measure {
     count: number;
     canUndo: boolean;
+    /** Whether the documents could be put back after deleting them. */
+    canRestore: boolean;
 }
 
 /** Empty if there was nothing to undo. */

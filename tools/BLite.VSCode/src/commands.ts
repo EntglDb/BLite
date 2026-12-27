@@ -159,10 +159,11 @@ export class Commands implements GridActions {
     // ── Documents ────────────────────────────────────────────────────────────
 
     async deleteDocuments(database: Database, collection: string, target: Target): Promise<void> {
-        const { count, canUndo } = await measure(database, collection, target);
+        const { count, canUndo, canRestore } = await measure(database, collection, target);
         if (!count) return;
+        const note = canRestore ? undoNote(canUndo) : 'This cannot be undone: only your application can add documents to this collection, because of one of its indexes.';
         const id = 'keys' in target && count === 1 ? `${target.keys[0].slice(target.keys[0].indexOf(':') + 1)}\n\n` : '';
-        if (!await confirm(`Delete ${count === 1 ? 'this document' : documentCount(count)} from ${collection}?`, id + undoNote(canUndo), 'Delete')) return;
+        if (!await confirm(`Delete ${count === 1 ? 'this document' : documentCount(count)} from ${collection}?`, id + note, 'Delete')) return;
         const result = await withProgress(`Deleting from ${collection}`, options =>
             database.request<EditResult>('delete', { collection, ...target }, options));
         this.edited(database, collection, result, count, `Deleted ${documentCount(result.count)} from ${collection}.`);
@@ -369,8 +370,7 @@ export class Commands implements GridActions {
 }
 
 async function measure(database: Database, collection: string, target: Target): Promise<Measure> {
-    // The documents of a page are always few enough to undo.
-    return 'keys' in target ? { count: target.keys.length, canUndo: true } : await database.request<Measure>('measure', { collection, filter: target.filter });
+    return await database.request<Measure>('measure', { collection, ...target });
 }
 
 function undoNote(canUndo: boolean): string {
