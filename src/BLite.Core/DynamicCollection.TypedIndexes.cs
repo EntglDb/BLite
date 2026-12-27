@@ -40,7 +40,7 @@ public sealed partial class DynamicCollection
     private TypedKeySource? ResolveTypedKeys(DynamicSecondaryIndex idx, ulong txnId)
     {
         if (idx.TypedKeys != null) return idx.TypedKeys;
-        if (idx.Options.Fields.Length != 1) return null; // a compound key
+        if (idx.Options.Fields.Length != 1) return null; // a compound key: the types of its values are not recorded
 
         var recorded = TypedIndexKey.KindOf(idx.KeyFormat);
         if (recorded == TypedKeyKind.Unknown) return null;
@@ -232,6 +232,21 @@ public sealed partial class DynamicCollection
         => ResolveTypedKeys(idx, 0UL) is { } source
             ? new DynamicSecondaryIndex(new BTreeIndex(_storage, idx.Options), idx.FieldPath, idx.Options) { KeyFormat = idx.KeyFormat, TypedKeys = source }
             : null;
+
+    /// <summary>
+    /// Adds an index on several properties, left empty: only the typed collection knows its keys.
+    /// Its key format makes the typed collection fill it when it opens. Until then, this API does
+    /// not write to the collection (see <see cref="ValidateTypedKey"/>).
+    /// </summary>
+    internal void AddCompoundIndex(string name, string[] fieldPaths, bool unique)
+    {
+        var options = unique ? IndexOptions.CreateUnique(fieldPaths) : IndexOptions.CreateBTree(fieldPaths);
+        _secondaryIndexes.Add(name, new DynamicSecondaryIndex(new BTreeIndex(_storage, options), fieldPaths[0], options)
+        {
+            KeyFormat = TypedIndexKey.FormatOf(TypedKeyKind.Unknown)
+        });
+        PersistIndexMetadata();
+    }
 
     /// <summary>
     /// What a range over a schema-less index would return, for a typed one: the documents whose

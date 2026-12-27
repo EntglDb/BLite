@@ -300,6 +300,9 @@ public static class BLiteMigration
         var field = idx.PropertyPaths[0];
         switch (idx.Type)
         {
+            case IndexType.BTree when idx.PropertyPaths.Length > 1:
+                col.AddCompoundIndex(idx.Name, idx.PropertyPaths, idx.IsUnique);
+                break;
             case IndexType.BTree:
                 await col.CreateIndexAsync(field, idx.Name, idx.IsUnique);
                 break;

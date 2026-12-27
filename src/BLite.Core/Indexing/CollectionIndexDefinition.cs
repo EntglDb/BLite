@@ -83,8 +83,10 @@ public sealed class CollectionIndexDefinition<T> where T : class
         
         Name = name;
         PropertyPaths = propertyPaths;
-        KeySelectorExpression = keySelectorExpression ?? throw new ArgumentNullException(nameof(keySelectorExpression));
-        KeySelector = keySelectorExpression.Compile(); // Compile for performance
+        if (keySelectorExpression == null)
+            throw new ArgumentNullException(nameof(keySelectorExpression));
+        KeySelectorExpression = type == IndexType.BTree ? SelectValues(keySelectorExpression, propertyPaths) : keySelectorExpression;
+        KeySelector = KeySelectorExpression.Compile(); // Compile for performance
         IsUnique = isUnique;
         Type = type;
         IsPrimary = isPrimary;
@@ -92,6 +94,29 @@ public sealed class CollectionIndexDefinition<T> where T : class
         Metric = metric;
     }
     
+    /// <summary>
+    /// Makes a selector of several properties, <c>p => new { p.City, p.Age }</c>, return their values
+    /// in an array, as the definition rebuilt from the stored paths does when the collection is
+    /// opened again: the names in the anonymous type are not stored. One of a single property
+    /// returns its value.
+    /// </summary>
+    [RequiresDynamicCode("Builds the array with Expression.NewArrayInit, which requires dynamic code generation.")]
+    private static Expression<Func<T, object>> SelectValues(Expression<Func<T, object>> selector, string[] propertyPaths)
+    {
+        var body = selector.Body;
+        while (body is UnaryExpression { NodeType: ExpressionType.Convert } convert && convert.Type == typeof(object))
+            body = convert.Operand;
+        if (body is not NewExpression { Arguments: var values } || values.Count != propertyPaths.Length)
+            return selector;
+
+        var boxed = new Expression[values.Count];
+        for (int i = 0; i < boxed.Length; i++)
+            boxed[i] = Expression.Convert(values[i], typeof(object));
+        return Expression.Lambda<Func<T, object>>(
+            boxed.Length == 1 ? boxed[0] : Expression.Convert(Expression.NewArrayInit(typeof(object), boxed), typeof(object)),
+            selector.Parameters);
+    }
+
     /// <summary>
     /// Converts this high-level definition to low-level IndexOptions for BTreeIndex
     /// </summary>

@@ -310,6 +310,7 @@ public sealed partial class DynamicCollection : IDisposable
     /// </summary>
     private bool WrittenByDynamicApi(DynamicSecondaryIndex index, CollectionMetadata metadata)
     {
+        if (index.Options.Fields.Length > 1) return false; // this API creates none
         var empty = true;
         foreach (var entry in index.BTree!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, 0UL))
         {

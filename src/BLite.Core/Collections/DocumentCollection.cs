@@ -968,7 +968,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
             // One the schema-less API may have written documents for can meet some the mapper cannot
             // read. They must not keep the collection from opening: no typed query returns them.
-            RebuildInCurrentFormat(index, skipUnreadableDocuments: index.KeyFormat >= IndexMetadata.DynamicKeyFormat && index.BTreeIndex != null);
+            RebuildInCurrentFormat(index, skipUnreadableDocuments: index.BTreeIndex != null && (index.KeyFormat >= IndexMetadata.DynamicKeyFormat || index.IsCompound));
         }
     }
 
