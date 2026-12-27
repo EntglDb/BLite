@@ -440,7 +440,7 @@ public sealed class HostServerTests : IAsyncLifetime
         await OpenAsync();
         var keys = (await QueryAsync())["rows"]!.AsArray().Take(2).Select(r => (string)r!["id"]!).ToArray();
 
-        Assert.Equal(2, (int)await _client.SendAsync("delete", new { path = _path, collection = "people", keys }));
+        Assert.Equal(2, (int)(await _client.SendAsync("delete", new { path = _path, collection = "people", keys }))["count"]!);
 
         Assert.Equal("Person 3", (string)Assert.Single((await QueryAsync())["rows"]!.AsArray())!["cells"]!["name"]!["text"]!);
     }

@@ -23,6 +23,8 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
 
     // Keyed by the path the extension sent.
     private readonly ConcurrentDictionary<string, DatabaseConnection> _connections = new();
+    // Kept while a database is reconnected, such as after switching it to read-only and back.
+    private readonly ConcurrentDictionary<string, UndoLog> _undo = new();
     private readonly ConcurrentDictionary<int, CancellationTokenSource> _running = new();
     private readonly SemaphoreSlim _outputLock = new(1, 1);
 
@@ -31,7 +33,8 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
     private sealed record Params(
         string Path, string? Passphrase, bool ReadOnly, string? Collection, string? Filter, string? Sort, int Skip, int Take,
         string? Key, string[]? Keys, string? Json, string? Version, string? Field, string? Text, string? Name, string? Type,
-        bool Unique, int Dimensions, string? Metric, string? File, string? Format, bool Replace)
+        bool Unique, int Dimensions, string? Metric, string? File, string? Format, bool Replace,
+        string[]? Expand, int? Id)
     {
         public string RequiredCollection => Collection ?? throw Missing(nameof(Collection));
         public string RequiredKey => Key ?? throw Missing(nameof(Key));
@@ -40,6 +43,9 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
         public string RequiredName => Name ?? throw Missing(nameof(Name));
         public string RequiredType => Type ?? throw Missing(nameof(Type));
         public string RequiredFile => File ?? throw Missing(nameof(File));
+
+        /// <summary>Changing every document has to be asked for with an empty filter, not by leaving both out.</summary>
+        public string? RequiredFilterWithoutKeys => Keys != null ? null : Filter ?? throw Missing(nameof(Filter));
 
         private static HostException Missing(string name) => new(HostException.BadRequest, $"Missing '{name}'.");
     }
@@ -138,6 +144,7 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
                 return await ConnectAsync(p, ct);
             case "close":
                 if (_connections.TryRemove(p.Path, out var closing)) await closing.DisposeAsync();
+                _undo.TryRemove(p.Path, out _);
                 return Done;
             case "info":
                 return await UseAsync(engine => Operations.GetInfoAsync(engine, Connection(p), ct));
@@ -145,7 +152,9 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
             case "fields":
                 return await UseAsync(engine => Operations.GetFieldsAsync(engine, p.RequiredCollection, ct));
             case "query":
-                return await UseAsync(engine => Operations.QueryAsync(engine, p.RequiredCollection, p.Filter, p.Sort, p.Skip, p.Take, ct));
+                return await UseAsync(engine => Operations.QueryAsync(engine, p.RequiredCollection, p.Filter, p.Sort, p.Skip, p.Take, p.Expand ?? [], ct));
+            case "measure":
+                return await UseAsync(engine => Operations.MeasureAsync(engine, p.RequiredCollection, p.Filter, ct));
             case "count":
                 return await UseAsync(engine => Operations.CountAsync(engine, p.RequiredCollection, p.Filter, ct));
             case "read":
@@ -166,24 +175,37 @@ public sealed class HostServer(TextReader input, TextWriter output) : IAsyncDisp
 
         if (Connection(p).IsReadOnly)
             throw new HostException(HostException.ReadOnly, "The database is open read-only.");
+        var undo = _undo.GetOrAdd(p.Path, _ => new UndoLog());
         switch (method)
         {
             case "insert":
-                return await UseAsync(engine => Operations.InsertAsync(engine, p.RequiredCollection, p.RequiredJson, ct));
+                return await UseAsync(engine => Operations.InsertAsync(engine, undo, p.RequiredCollection, p.RequiredJson, ct));
             case "replace":
-                return await UseAsync(engine => Operations.ReplaceAsync(engine, p.RequiredCollection, p.RequiredKey, p.RequiredJson, p.Version, ct));
+                return await UseAsync(engine => Operations.ReplaceAsync(engine, undo, p.RequiredCollection, p.RequiredKey, p.RequiredJson, p.Version, ct));
             case "setField":
-                return await UseAsync(engine => Operations.SetFieldAsync(engine, p.RequiredCollection, p.RequiredKey, p.RequiredField, p.Text, p.Version, ct));
+                return await UseAsync(engine => Operations.SetFieldAsync(engine, undo, p.RequiredCollection, p.RequiredKey, p.RequiredField, p.Text, p.Version, p.Expand ?? [], ct));
             case "delete":
-                return await UseAsync(engine => Operations.DeleteAsync(engine, p.RequiredCollection, p.Keys ?? [], ct));
+                return await UseAsync(engine => Operations.DeleteAsync(engine, undo, p.RequiredCollection, p.Keys, p.RequiredFilterWithoutKeys, Report, ct));
+            case "setFieldInMany":
+                return await UseAsync(engine => Operations.SetFieldInManyAsync(
+                    engine, undo, p.RequiredCollection, p.Keys, p.RequiredFilterWithoutKeys, p.RequiredField, p.Text, Report, ct));
+            case "undo":
+            case "redo":
+                return await UseAsync(async engine =>
+                    await Operations.RevertAsync(engine, undo, p.RequiredCollection, p.Id, method == "redo", ct) ?? Done);
             case "import":
                 return await UseAsync(engine => Operations.ImportAsync(engine, p.RequiredCollection, p.RequiredFile, p.Replace, Report, ct));
             case "createCollection":
                 return await ReadAsync(engine => { Operations.CreateCollection(engine, p.RequiredCollection); return Done; });
             case "dropCollection":
-                return await ReadAsync(engine => { Operations.DropCollection(engine, p.RequiredCollection); return Done; });
+                return await ReadAsync(engine => { Operations.DropCollection(engine, p.RequiredCollection); undo.Forget(p.RequiredCollection); return Done; });
             case "truncate":
-                return await UseAsync(engine => Operations.TruncateAsync(engine, p.RequiredCollection, ct));
+                return await UseAsync(async engine =>
+                {
+                    var count = await Operations.TruncateAsync(engine, p.RequiredCollection, ct);
+                    undo.Forget(p.RequiredCollection);
+                    return count;
+                });
             case "createIndex":
                 return await UseAsync(async engine =>
                 {

@@ -30,3 +30,13 @@ public sealed record StoredDocument(string Id, string Version, string Json);
 public sealed record ImportResult(long Inserted, long Replaced);
 
 public sealed record KeyValueEntry(string Key, int Size, string Text, bool IsBinary);
+
+/// <param name="UndoId">What to undo the change by; missing if it is too large.</param>
+/// <param name="IsCancelled">Whether it was cancelled after changing <paramref name="Count"/> documents.</param>
+public sealed record EditResult(long Count, int? UndoId, bool IsCancelled);
+
+public sealed record Measure(long Count, bool CanUndo);
+
+/// <param name="Skipped">Documents left alone because someone changed them since.</param>
+/// <param name="Effect">What happened to the documents: inserted, deleted or changed.</param>
+public sealed record RevertResult(int Count, int Skipped, string Effect);

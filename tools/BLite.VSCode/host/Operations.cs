@@ -10,7 +10,7 @@ using BLite.Core.Query.Blql;
 namespace BLite.VSCode.Host;
 
 /// <summary>What the extension can do with an open database.</summary>
-public static class Operations
+public static partial class Operations
 {
     private const int MaxCellLength = 200;
     private const int MaxPageSize = 1000;
@@ -154,8 +154,9 @@ public static class Operations
 
     // ── Queries ──────────────────────────────────────────────────────────────
 
+    /// <param name="expand">Paths of the objects whose fields are shown as columns of their own (<c>address.city</c>).</param>
     public static async Task<QueryResult> QueryAsync(
-        BLiteEngine engine, string collectionName, string? filter, string? sort, int skip, int take, CancellationToken ct)
+        BLiteEngine engine, string collectionName, string? filter, string? sort, int skip, int take, IReadOnlyCollection<string> expand, CancellationToken ct)
     {
         if (skip < 0 || take is < 1 or > MaxPageSize)
             throw new HostException(HostException.BadRequest, "Invalid page.");
@@ -174,13 +175,15 @@ public static class Operations
                 hasMore = true;
                 break;
             }
-            var cells = new Dictionary<string, Cell>();
-            foreach (var (name, value) in document.EnumerateFields())
+            var row = ToRow(document, expand);
+            // A column that appears late goes after the one it follows in its document.
+            var position = 0;
+            foreach (var name in row.Cells.Keys)
             {
-                if (known.Add(name)) columns.Add(name);
-                cells[name] = ToCell(value);
+                if (known.Add(name)) columns.Insert(++position, name);
+                else position = columns.IndexOf(name);
             }
-            rows.Add(new Row(GetKey(document), GetVersion(document), document.Size, cells));
+            rows.Add(row);
         }
         return new QueryResult(columns, rows, hasMore, timer.Elapsed.TotalMilliseconds);
     }
@@ -214,6 +217,23 @@ public static class Operations
         }
     }
 
+    private static Row ToRow(BsonDocument document, IReadOnlyCollection<string> expand)
+    {
+        var cells = new Dictionary<string, Cell>();
+        Collect(document, "");
+        return new Row(GetKey(document), GetVersion(document), document.Size, cells);
+
+        void Collect(BsonDocument parent, string prefix)
+        {
+            foreach (var (name, value) in parent.EnumerateFields())
+            {
+                var path = prefix + name;
+                if (value.IsDocument && expand.Contains(path)) Collect(value.AsDocument, path + ".");
+                else cells[path] = ToCell(value);
+            }
+        }
+    }
+
     private static Cell ToCell(BsonValue value)
     {
         var text = value.Type == BsonType.String ? value.AsString : BsonJson.ToJson(value);
@@ -237,82 +257,6 @@ public static class Operations
 
     public static async Task<StoredDocument> ReadAsync(BLiteEngine engine, string collectionName, string key, CancellationToken ct)
         => ToStored(await FindAsync(Open(engine, collectionName), key, ct));
-
-    public static async Task<StoredDocument> InsertAsync(BLiteEngine engine, string collectionName, string json, CancellationToken ct)
-    {
-        var collection = Open(engine, collectionName);
-        using var parsed = ParseJson(json);
-        var document = ReadNewDocument(collection, parsed.RootElement, await GetExampleAsync(collection, ct));
-        var id = await collection.InsertAsync(document, ct);
-        return ToStored((await collection.FindByIdAsync(id, ct))!);
-    }
-
-    /// <param name="version">
-    /// The version the edit started from; if the document has changed since, the edit is refused.
-    /// <c>null</c> overwrites whatever is there.
-    /// </param>
-    public static async Task<StoredDocument> ReplaceAsync(
-        BLiteEngine engine, string collectionName, string key, string json, string? version, CancellationToken ct)
-    {
-        var collection = Open(engine, collectionName);
-        var stored = await FindAsync(collection, key, ct);
-        EnsureVersion(stored, version);
-        stored.TryGetId(out var id);
-
-        using var parsed = ParseJson(json);
-        if (parsed.RootElement.ValueKind == JsonValueKind.Object
-            && parsed.RootElement.TryGetProperty("_id", out var newId) && BsonJson.ToId(newId, id.Type) != id)
-            throw new HostException(HostException.Invalid, "_id: the id of a document cannot be changed. Duplicate the document instead.");
-
-        var document = BsonJson.ToDocument(parsed.RootElement, stored, strict: true, id, collection.CreateDocument);
-        return await UpdateAsync(collection, id, document, ct);
-    }
-
-    /// <summary>Changes one top-level field.</summary>
-    /// <param name="text">The new value as typed, or <c>null</c> for a null.</param>
-    public static async Task<Row> SetFieldAsync(
-        BLiteEngine engine, string collectionName, string key, string field, string? text, string? version, CancellationToken ct)
-    {
-        var collection = Open(engine, collectionName);
-        var stored = await FindAsync(collection, key, ct);
-        EnsureVersion(stored, version);
-        stored.TryGetId(out var id);
-        if (field == "_id") throw new HostException(HostException.Invalid, "_id: the id of a document cannot be changed.");
-
-        var fields = stored.EnumerateFields();
-        BsonValue? current = null;
-        foreach (var (name, value) in fields)
-            if (name == field) current = value;
-
-        var updated = BsonValue.Null;
-        if (text != null)
-        {
-            using var parsed = ParseTyped(text, current);
-            updated = BsonJson.ToValue(parsed.RootElement, current, field, collection.CreateDocument);
-        }
-
-        var document = collection.CreateDocument([.. fields.Select(f => f.Name), field, "_id"], builder =>
-        {
-            builder.AddId(id);
-            foreach (var (name, value) in fields)
-                if (name != "_id") builder.Add(name, name == field ? updated : value);
-            if (current == null) builder.Add(field, updated);
-        });
-        await UpdateAsync(collection, id, document, ct);
-
-        var saved = await FindAsync(collection, key, ct);
-        return new Row(key, GetVersion(saved), saved.Size, saved.EnumerateFields().ToDictionary(f => f.Name, f => ToCell(f.Value)));
-    }
-
-    public static async Task<int> DeleteAsync(BLiteEngine engine, string collectionName, IEnumerable<string> keys, CancellationToken ct)
-        => await Open(engine, collectionName).DeleteBulkAsync(keys.Select(DocumentKey.Parse).ToList(), ct);
-
-    private static async Task<StoredDocument> UpdateAsync(DynamicCollection collection, BsonId id, BsonDocument document, CancellationToken ct)
-    {
-        if (!await collection.UpdateAsync(id, document, ct))
-            throw new HostException(HostException.NotFound, "The document does not exist any more.");
-        return ToStored((await collection.FindByIdAsync(id, ct))!);
-    }
 
     private static async Task<BsonDocument> FindAsync(DynamicCollection collection, string key, CancellationToken ct)
         => await collection.FindByIdAsync(DocumentKey.Parse(key), ct)
