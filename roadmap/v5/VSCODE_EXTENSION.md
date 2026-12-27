@@ -9,7 +9,7 @@
 | Scope | A complete tool, not only a viewer: it reads and writes documents, collections and indexes. |
 | Publisher | `EntglDb` on the Visual Studio Marketplace. |
 | Publishing | From GitHub Actions on a `vscode-v*` tag, with trusted publishing, so no token is stored (`.github/workflows/vscode-extension.yml`). |
-| 0.1.0 | Marked as Preview. |
+| 0.1.0 | Marked as Preview, published together with the next release of the engine. |
 | BLite.Server | Left out: the server has no users yet, so the extension only opens local files. |
 | Order | Tried by hand from the `.vsix` first; the pull request follows. |
 
@@ -24,9 +24,10 @@
 - [x] Search with full-text, vector and geospatial indexes; C# class generation
 - [x] Passphrases in the system keychain, master-key databases, key-value editing
 - [x] Screenshots and animation for the Marketplace page
+- [ ] Second manual trial, with the features added after the first; then merge #358 and #357
 - [ ] Manual trial on Windows
 - [ ] Add the repository and `vscode-extension.yml` as a trusted publisher of `EntglDb` on the Marketplace (once, by the owner)
-- [ ] Tag `vscode-v0.1.0`
+- [ ] Tag `vscode-v0.1.0`, with the next release of the engine
 
 ## Known limits
 
