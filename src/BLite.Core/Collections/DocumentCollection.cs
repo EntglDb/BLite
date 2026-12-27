@@ -3769,14 +3769,19 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
     private async Task<TResult> BsonAggregateFieldAsync<TResult>(BsonAggregator agg, bool isMin, CancellationToken ct)
     {
-        var projector = BsonExpressionEvaluator.CreateFieldProjector<TResult>(agg.FieldName, _storage.GetKeyMap());
+        var readField = BsonExpressionEvaluator.CreateFieldProjector<TResult>(agg.FieldName, _storage.GetKeyMap());
+        var hasValue = BsonExpressionEvaluator.CreateNullCheckPredicate(agg.FieldName, expectNull: false, _storage.GetKeyMap());
+        // Boxed so that a document without a value is skipped instead of counting as default(TResult).
+        BsonReaderProjector<System.Runtime.CompilerServices.StrongBox<TResult>> projector =
+            reader => hasValue(reader) ? new System.Runtime.CompilerServices.StrongBox<TResult>(readField(reader)!) : null;
         TResult result = default!;
         bool found = false;
         var comparer = Comparer<TResult>.Default;
 
-        await foreach (var value in ScanAsync(projector, ct).ConfigureAwait(false))
+        await foreach (var box in ScanAsync(projector, ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
+            var value = box.Value!;
             if (!found)
             {
                 result = value;

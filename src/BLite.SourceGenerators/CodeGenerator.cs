@@ -338,7 +338,10 @@ namespace BLite.SourceGenerators
                      if (writeMethod != null)
                      {
                         var arrayWriteMethod = ToArrayWriteMethod(writeMethod);
-                        sb.AppendLine($"            {indent}    writer.{arrayWriteMethod}({prop.Name.ToLower()}Index, item);");
+                        bool nullableItem = IsNullableValueType(prop.CollectionItemType!);
+                        if (nullableItem)
+                            sb.AppendLine($"            {indent}    if (item == null) writer.WriteArrayNull({prop.Name.ToLower()}Index); else");
+                        sb.AppendLine($"            {indent}    writer.{arrayWriteMethod}({prop.Name.ToLower()}Index, item{(nullableItem ? ".Value" : "")});");
                      }
                  }
                  sb.AppendLine($"            {indent}    {prop.Name.ToLower()}Index++;");
@@ -382,7 +385,10 @@ namespace BLite.SourceGenerators
                     var arrayKeyWriteMethod = ToArrayWriteMethod(primitiveKeyWriteMethod);
                     var arrayValWriteMethod = ToArrayWriteMethod(primitiveValueWriteMethod);
                     sb.AppendLine($"            {indent}    writer.{arrayKeyWriteMethod}({dictIdxVar}++, kvp.Key);");
-                    sb.AppendLine($"            {indent}    writer.{arrayValWriteMethod}({dictIdxVar}++, kvp.Value);");
+                    bool nullableValue = IsNullableValueType(prop.DictionaryValueType ?? "string");
+                    if (nullableValue)
+                        sb.AppendLine($"            {indent}    if (kvp.Value == null) writer.WriteArrayNull({dictIdxVar}++); else");
+                    sb.AppendLine($"            {indent}    writer.{arrayValWriteMethod}({dictIdxVar}++, kvp.Value{(nullableValue ? ".Value" : "")});");
                 }
                 else
                 {
@@ -792,7 +798,10 @@ namespace BLite.SourceGenerators
                       {
                           var cast = (prop.CollectionItemType == "float" || prop.CollectionItemType == "Single") ? "(float)" : "";
                           var readArgs = IsCoercedReadMethod(readMethod) ? "(itemType)" : "()";
-                          sb.AppendLine($"                            var item = {cast}reader.{readMethod}{readArgs};");
+                          var nullItem = IsNullableValueType(prop.CollectionItemType!)
+                              ? $"itemType == global::BLite.Bson.BsonType.Null ? default({QualifyType(prop.CollectionItemType!)}) : "
+                              : "";
+                          sb.AppendLine($"                            var item = {nullItem}{cast}reader.{readMethod}{readArgs};");
                           sb.AppendLine($"                            {localVar}.Add(item);");
                       }
                       else
@@ -1302,6 +1311,8 @@ namespace BLite.SourceGenerators
             // time, not recoverable) and must decode with that tag's 8-byte layout instead of the new
             // 10-byte one - see BsonType.DateTimeOffset.
             => readMethod is "ReadInt32Coerced" or "ReadInt64Coerced" or "ReadDoubleCoerced" or "ReadDateTimeOffset";
+
+        private static bool IsNullableValueType(string typeName) => typeName.EndsWith("?") && IsValueType(typeName);
 
         private static bool IsValueType(string typeName)
         {
