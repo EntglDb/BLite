@@ -232,7 +232,7 @@ internal static class BsonExpressionEvaluator
                         IsPersistedMember(inMember.Member))
                     {
                         var (ok, collection) = TryEvaluate(mc.Object);
-                        if (ok && collection != null)
+                        if (ok && collection != null && !ChangesStoredValue(mc.Arguments[0], forLookup: true))
                             return TryCreateInPredicate(inMember, collection, keyMap);
                     }
                 }
@@ -248,7 +248,7 @@ internal static class BsonExpressionEvaluator
                         IsPersistedMember(enumInMember.Member))
                     {
                         var (ok, collection) = TryEvaluateCollection(mc.Arguments[0]);
-                        if (ok && collection != null)
+                        if (ok && collection != null && !ChangesStoredValue(mc.Arguments[1], forLookup: true))
                             return TryCreateInPredicate(enumInMember, collection, keyMap);
                     }
                 }
@@ -291,7 +291,8 @@ internal static class BsonExpressionEvaluator
                 nodeType = Flip(nodeType);
             }
 
-            if (leftInner is MemberExpression member && member.Expression == parameter && IsPersistedMember(member.Member))
+            if (leftInner is MemberExpression member && member.Expression == parameter && IsPersistedMember(member.Member)
+                && !ChangesStoredValue(left))
             {
                 var fieldName = member.Member.Name;
                 var bsonName  = FieldName(member);
@@ -340,7 +341,7 @@ internal static class BsonExpressionEvaluator
 
         // The instance on which CompareTo is called: unwrap Convert / Nullable.Value
         var instanceExpr = UnwrapNullableValue(UnwrapConvert(ctMc.Object!));
-        if (instanceExpr is not MemberExpression ctMember || ctMember.Expression != parameter)
+        if (instanceExpr is not MemberExpression ctMember || ctMember.Expression != parameter || ChangesStoredValue(ctMc.Object!))
             return null;
         if (!IsPersistedMember(ctMember.Member))
             return null;
@@ -556,6 +557,7 @@ internal static class BsonExpressionEvaluator
             else
             {
                 items.Add(item);
+                hasLong |= item is long; // an int property looked up among longs
             }
         }
 
@@ -757,6 +759,51 @@ internal static class BsonExpressionEvaluator
         => expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } u
             ? u.Operand
             : expr;
+
+    /// <summary>
+    /// True when <paramref name="expr"/> converts a numeric property to a type in which the stored
+    /// value cannot stand for the converted one, so the conversion must not be looked through:
+    /// <c>(int)x.Price</c> drops the fraction, <c>(int)x.Total</c> the high bits of a long, and
+    /// <c>(double)x.Size</c> of a ulong would read its stored Int64 as a signed number.
+    /// With <paramref name="forLookup"/> the value is looked up in a set instead of compared, and
+    /// also an integer converted to a floating-point or decimal number differs from the stored one.
+    /// </summary>
+    private static bool ChangesStoredValue(Expression expr, bool forLookup = false)
+    {
+        if (expr is not UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+            return false;
+
+        var from = NumericTypeCode(convert.Operand.Type);
+        var to = NumericTypeCode(convert.Type);
+        if (from == to || from == TypeCode.Object || to == TypeCode.Object) return false;
+        if (from == TypeCode.UInt64) return to != TypeCode.Int64;
+
+        var (toMin, toMax) = IntegerRange(to);
+        if (toMax == 0) return forLookup; // to float, double or decimal
+        var (fromMin, fromMax) = IntegerRange(from);
+        return fromMax == 0 || fromMin < toMin || fromMax > toMax;
+    }
+
+    /// <summary>The type code of a numeric type, of the type under a nullable or an enum; Object for others.</summary>
+    private static TypeCode NumericTypeCode(Type type)
+    {
+        var code = Type.GetTypeCode(Nullable.GetUnderlyingType(type) ?? type);
+        return code is >= TypeCode.SByte and <= TypeCode.Decimal ? code : TypeCode.Object;
+    }
+
+    /// <summary>The range of an integer type; (0, 0) for float, double and decimal.</summary>
+    private static (decimal Min, decimal Max) IntegerRange(TypeCode type) => type switch
+    {
+        TypeCode.SByte => (sbyte.MinValue, sbyte.MaxValue),
+        TypeCode.Byte => (byte.MinValue, byte.MaxValue),
+        TypeCode.Int16 => (short.MinValue, short.MaxValue),
+        TypeCode.UInt16 => (ushort.MinValue, ushort.MaxValue),
+        TypeCode.Int32 => (int.MinValue, int.MaxValue),
+        TypeCode.UInt32 => (uint.MinValue, uint.MaxValue),
+        TypeCode.Int64 => (long.MinValue, long.MaxValue),
+        TypeCode.UInt64 => (ulong.MinValue, ulong.MaxValue),
+        _ => (0, 0)
+    };
 
     /// <summary>
     /// Unwraps a <c>Nullable&lt;T&gt;.Value</c> member access, so that

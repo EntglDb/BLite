@@ -943,8 +943,15 @@ internal static class IndexOptimizer
             var converted = TryApplyConverter(propertyPath, raw, registry);
             // A null element would be looked up in the index, which holds no null keys (#247):
             // leave the whole Contains to the per-document predicate.
-            if (converted == null || !IsIndexableValue(converted))
-                return false;
+            if (converted == null) return false;
+            if (!HasConverter(propertyPath, registry))
+            {
+                // Look up the key of the property's own type (an int property among longs).
+                var op = ExpressionType.Equal;
+                if (!TryConvertBound(member.Type, memberExpr.Type, ref converted, ref op)) return false;
+                if (op != ExpressionType.Equal) continue; // no value of the property equals it
+            }
+            if (!IsIndexableValue(converted)) return false;
             if (seen.Add(converted))
             {
                 list.Add(converted);
