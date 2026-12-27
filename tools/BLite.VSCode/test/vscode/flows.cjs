@@ -120,7 +120,12 @@ exports.tests = {
 
         let picker;
         const { createQuickPick } = vscode.window;
-        vscode.window.createQuickPick = () => picker = createQuickPick();
+        vscode.window.createQuickPick = () => {
+            picker = createQuickPick();
+            // The grid of the new collection may still be loading, and would close the list by taking the focus.
+            picker.ignoreFocusOut = true;
+            return picker;
+        };
         const create = async (field, answers) => {
             picker = undefined;
             const done = answering(answers, () => commands.createIndex(collection(database, 'places')));
