@@ -175,6 +175,11 @@ public sealed partial class StorageEngine
         var keyUtf8 = Encoding.UTF8.GetBytes(key);
         if (keyUtf8.Length > 255) throw new ArgumentException("KV key must be ≤ 255 UTF-8 bytes.", nameof(key));
 
+        // Checked before anything changes: the old value must survive a new one that is refused.
+        if (!KvPage.Fits(PageSize, keyUtf8.Length, value.Length, expiryTicks))
+            throw new InvalidOperationException(
+                $"KV value too large for page (key={key}, valueLen={value.Length}).");
+
         lock (_kvWriteLock)
         {
             EnsureKvInitialised();
