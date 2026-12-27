@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using BLite.Bson;
 
 namespace BLite.Tests;
@@ -298,6 +299,19 @@ public class BsonValueTests
         var (lat, lon) = v.AsCoordinates;
         Assert.Equal(48.85, lat);
         Assert.Equal(2.35, lon);
+    }
+
+    [Fact]
+    public void FromCoordinates_CanBeWrittenToADocument()
+    {
+        var keys = new ConcurrentDictionary<string, ushort>(StringComparer.Ordinal) { ["point"] = 1, ["points"] = 2 };
+        var names = new ConcurrentDictionary<ushort, string> { [1] = "point", [2] = "points" };
+        var point = BsonValue.FromCoordinates((48.85, 2.35));
+
+        var document = BsonDocument.Create(keys, names, b => b.Add("point", point).Add("points", BsonValue.FromArray([point])));
+
+        Assert.Equal((48.85, 2.35), document.GetValue("point").AsCoordinates);
+        Assert.Equal((48.85, 2.35), document.GetValue("points").AsArray[0].AsCoordinates);
     }
 
     [Fact]
