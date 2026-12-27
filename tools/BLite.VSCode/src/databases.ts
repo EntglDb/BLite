@@ -103,7 +103,7 @@ export class Databases implements vscode.Disposable {
     readonly onDidChange = this.changeEmitter.event;
 
     constructor(private readonly host: Host, private readonly state: vscode.Memento) {
-        for (const saved of state.get<SavedDatabase[]>(Databases.key, [])) this.items.set(saved.path, this.create(saved.path, saved.readOnly));
+        for (const saved of state.get<SavedDatabase[]>(Databases.key, [])) this.items.set(keyOf(saved.path), this.create(saved.path, saved.readOnly));
     }
 
     get all(): Database[] {
@@ -111,12 +111,12 @@ export class Databases implements vscode.Disposable {
     }
 
     get(databasePath: string): Database | undefined {
-        return this.items.get(databasePath);
+        return this.items.get(keyOf(databasePath));
     }
 
     /** Adds a database once it opens, so that a file that is not one never enters the list. */
     async open(databasePath: string, readOnly: boolean, create = false, passphrase?: string): Promise<Database> {
-        const existing = this.items.get(databasePath);
+        const existing = this.get(databasePath);
         if (existing) {
             if (existing.readOnly !== readOnly) await existing.setReadOnly(readOnly);
             else await existing.connect(true);
@@ -131,13 +131,13 @@ export class Databases implements vscode.Disposable {
             if (!(error instanceof HostError && error.code === 'busy')) throw error;
             database.error = error;
         }
-        this.items.set(databasePath, database);
+        this.items.set(keyOf(databasePath), database);
         this.save();
         return database;
     }
 
     async remove(database: Database): Promise<void> {
-        this.items.delete(database.path);
+        this.items.delete(keyOf(database.path));
         this.save();
         await database.close();
     }
@@ -154,6 +154,12 @@ export class Databases implements vscode.Disposable {
     private create(databasePath: string, readOnly: boolean, passphrase?: string): Database {
         return new Database(databasePath, readOnly, this.host, database => this.changeEmitter.fire(database), passphrase);
     }
+}
+
+/** Windows ignores case in paths, and VS Code writes the drive letter in lower case where others do not. */
+function keyOf(databasePath: string): string {
+    const { fsPath } = vscode.Uri.file(databasePath);
+    return process.platform === 'win32' ? fsPath.toLowerCase() : fsPath;
 }
 
 export function toHostError(error: unknown): HostError {
