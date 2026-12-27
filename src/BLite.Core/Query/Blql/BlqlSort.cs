@@ -23,7 +23,7 @@ public sealed class BlqlSort
     public static BlqlSort By(string field, bool descending = false)
     {
         var s = new BlqlSort();
-        s._keys.Add(new SortKey(field.ToLowerInvariant(), descending));
+        s._keys.Add(new SortKey(field, descending));
         return s;
     }
 
@@ -36,7 +36,7 @@ public sealed class BlqlSort
     /// <summary>Adds an additional sort key.</summary>
     public BlqlSort ThenBy(string field, bool descending = false)
     {
-        _keys.Add(new SortKey(field.ToLowerInvariant(), descending));
+        _keys.Add(new SortKey(field, descending));
         return this;
     }
 
@@ -50,8 +50,8 @@ public sealed class BlqlSort
         {
             foreach (var key in _keys)
             {
-                a.TryGetValue(key.Field, out var aVal);
-                b.TryGetValue(key.Field, out var bVal);
+                key.Path.TryGetValue(a, out var aVal);
+                key.Path.TryGetValue(b, out var bVal);
 
                 var cmp = BsonValueComparer.Compare(aVal, bVal);
                 if (cmp != 0)
@@ -64,12 +64,13 @@ public sealed class BlqlSort
     /// <summary>Represents a single sort field with its direction.</summary>
     public sealed class SortKey
     {
-        public string Field { get; }
+        public string Field => Path.Name;
+        internal FieldPath Path { get; }
         public bool Descending { get; }
 
         internal SortKey(string field, bool descending)
         {
-            Field = field;
+            Path = new FieldPath(field);
             Descending = descending;
         }
 

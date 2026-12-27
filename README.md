@@ -1079,6 +1079,8 @@ var docs = col.Query()
 
 ### Supported Filter Operators
 
+`f` can be a path to a field inside other documents, such as `address.city`, in filters and in sorts; a B-tree index on the same path is used as for any other field. A path does not enter the elements of an array: use `$elemMatch` for those.
+
 **Comparison & field tests**
 
 | JSON syntax | C# equivalent | Description |
