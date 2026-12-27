@@ -123,7 +123,7 @@ internal static class FormatFixtures
         }).ToArray();
         var byId = samples.ToDictionary(s => s.Id);
         JsonObject Typed(string name, Func<FormatSample, JsonNode?> value, bool unique, params int[] order) =>
-            BTree(name, 1, unique, order.Select(id => (value(byId[id]), (JsonNode?)SpecValue.Int32(id))));
+            BTree(name, TypedKeyFormat(value(byId[order[0]])!), unique, order.Select(id => (value(byId[id]), (JsonNode?)SpecValue.Int32(id))));
         return Expected(
             "A typed collection: C-BSON v2 offset tables, schema pages, and secondary indexes whose keys end with the document id (null values are not indexed).",
             Collection("samples", docs,
@@ -408,6 +408,13 @@ internal static class FormatFixtures
         ["name"] = name,
         ["documents"] = new JsonArray(documents.Select(d => (JsonNode?)d.DeepClone()).ToArray()),
         ["indexes"] = new JsonArray(indexes),
+    };
+
+    /// <summary>The format 5.5 records for a typed index. The committed files are older and have 1.</summary>
+    private static int TypedKeyFormat(JsonNode value) => value.AsObject().Single().Key switch
+    {
+        "string" => 17, "int32" => 18, "int64" => 19, "double" => 20, "decimal" => 21, "dateTime" => 22, "objectId" => 23, "guid" => 24,
+        var type => throw new NotSupportedException(type),
     };
 
     private static JsonObject BTree(string name, int keyFormat, bool unique, IEnumerable<(JsonNode? Value, JsonNode? Id)> entries) => new()

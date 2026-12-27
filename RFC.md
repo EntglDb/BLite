@@ -640,7 +640,7 @@ A key is a string of bytes, and keys are compared byte by byte as unsigned value
 
 *Primary index.* The key is the document id as a single value. The key format does not apply.
 
-*Format 1: secondary indexes of typed collections.* The key is the key of the property **followed by the primary key** of the document, so no two entries are equal. An example, for the string `a` in document 3 (Int32): `02 61 02 80 00 00 03`. The two parts have no separator. Documents whose property is null are not in the index. Property types are keyed as follows:
+*Format 1, and formats from 16 up: secondary indexes of typed collections.* The key is the key of the property **followed by the primary key** of the document, so no two entries are equal. An example, for the string `a` in document 3 (Int32): `02 61 02 80 00 00 03`. The two parts have no separator. Documents whose property is null are not in the index. Property types are keyed as follows:
 
 | Property type              | Keyed as                                       |
 |:---------------------------|:-----------------------------------------------|
@@ -654,6 +654,27 @@ A key is a string of bytes, and keys are compared byte by byte as unsigned value
 | Any other type, and indexes on several properties | String: the text .NET gives for the value |
 
 The last row is not portable. The text of a `DateOnly` or a `TimeOnly`, for example, depends on the culture of the process that wrote it, and its order is not the order of the values. Do not search such an index: read the documents instead.
+
+Up to 5.4 the format is 1. From 5.5 it is 16 plus the kind of key, which tells a program that does not have the .NET type how to derive the key from a stored document. The keys are the same in both.
+
+| Format | Property type                                        |
+|:-------|:-----------------------------------------------------|
+| 16     | Not derivable from one stored field: several properties, a renamed field, a value converter |
+| 17     | `string`                                             |
+| 18     | `int`                                                |
+| 19     | `long`, enum                                         |
+| 20     | `double`, `float`                                    |
+| 21     | `decimal`                                            |
+| 22     | `DateTime`, `DateTimeOffset`                         |
+| 23     | `ObjectId`                                           |
+| 24     | `Guid`                                               |
+| 25     | `byte[]`                                             |
+| 26     | `bool`, as text                                      |
+| 27     | `byte`, `sbyte`, `short`, `ushort`, as text          |
+| 28     | `uint`, `ulong`, as text                             |
+| 29     | `TimeSpan`, as text                                  |
+| 30     | `DateOnly`, as text                                  |
+| 31     | `TimeOnly`, as text                                  |
 
 *Format 2: indexes of schema-less collections.* The key is the property alone, and equal keys are allowed. The document id is not in the key. Null values are indexed; documents without the field are not. All the numeric types share one order:
 
@@ -670,11 +691,11 @@ The last row is not portable. The text of a `DateOnly` or a `TimeOnly`, for exam
 
 The format does not say which of the two it is. Compare the key of the first entry with its document: only the typed one ends with the primary key.
 
-*Exceptions in existing files.* BLite repairs the first two when it opens the collection.
+*Exceptions in existing files.* BLite 5.5 repairs them when an application opens the typed collection.
 
 - Before 5.3, a typed index on a `double` or `float` could hold −0.0 as `02 7FFFFFFFFFFFFFFF`, just below +0.0.
 - Before 5.4, it could hold a NaN whose sign bit is clear above +∞, as `02` + its bits with the sign bit set.
-- When the schema-less API writes a document into a typed collection, up to 5.4.1, it adds to the format 1 indexes a key without the primary key at the end.
+- When the schema-less API writes a document into a typed collection, up to 5.4.1, it adds to the format 1 indexes a key without the primary key at the end. The entries of the documents it changes or deletes stay in the index. Formats from 16 up do not have this problem.
 
 *Full-text indexes* are B+trees with other keys (§5.4).
 
