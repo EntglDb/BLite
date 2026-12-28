@@ -324,7 +324,8 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             if (builder.TimeSeriesTtlField != null && builder.TimeSeriesRetention.HasValue)
                 collection.SetTimeSeries(builder.TimeSeriesTtlField, builder.TimeSeriesRetention.Value);
 
-            if (builder.RetentionPolicy != null)
+            // Saves the policy: a read-only database keeps the one it was written with.
+            if (builder.RetentionPolicy != null && !_storage.IsReadOnly)
                 collection.SetRetentionPolicy(builder.RetentionPolicy);
         }
 
@@ -550,7 +551,8 @@ public abstract partial class DocumentDbContext : IDocumentDbContext
             if (builder.TimeSeriesTtlField != null && builder.TimeSeriesRetention.HasValue)
                 collection.SetTimeSeries(builder.TimeSeriesTtlField, builder.TimeSeriesRetention.Value);
 
-            if (builder.RetentionPolicy != null)
+            // Saves the policy: a read-only database keeps the one it was written with.
+            if (builder.RetentionPolicy != null && !_storage.IsReadOnly)
                 collection.SetRetentionPolicy(builder.RetentionPolicy);
         }
 

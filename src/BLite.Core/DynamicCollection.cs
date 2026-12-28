@@ -308,24 +308,27 @@ public sealed partial class DynamicCollection : IDisposable
     /// dynamic keys (BLite Studio and the migration helpers open typed collections through this API).
     /// The entries decide: a dynamic index keys the document's value alone, in the old or the
     /// current encoding, and has no typed entry. An index with both is a typed one this API wrote to
-    /// up to 5.4 (#362), and the typed collection repairs it. An empty index is rebuilt unless the
-    /// collection has a typed schema.
+    /// up to 5.4 (#362), and the typed collection repairs it. An entry that is neither says nothing:
+    /// earlier releases left some behind when a document was deleted, and its place may be empty or
+    /// hold another document now. Without any that does, e.g. in an empty index, the index is rebuilt
+    /// unless the collection has a typed schema.
     /// </summary>
     private bool WrittenByDynamicApi(DynamicSecondaryIndex index, CollectionMetadata metadata)
     {
         if (index.Options.Fields.Length > 1) return false; // this API creates none
-        var empty = true;
+        var dynamicEntries = false;
         foreach (var entry in index.BTree!.Range(IndexKey.MinKey, IndexKey.MaxKey, IndexDirection.Forward, 0UL))
         {
-            empty = false;
             var doc = ReadDocumentAt(entry.Location, 0UL);
-            if (doc == null || !index.Path.TryGetNestedValue(doc, out var value)) return false;
-            if (doc.TryGetId(out var id) && TypedIndexKey.EndsWithId(entry.Key, new IndexKey(id.ToBytes()))) return false;
-            if (!(DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
-                && !(DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key)))
+            if (doc == null) continue;
+            if (index.Path.TryGetNestedValue(doc, out var value)
+                && ((DynamicIndexKey.LegacyFromBsonValue(value) is { } legacy && legacy.Equals(entry.Key))
+                    || (DynamicIndexKey.FromBsonValue(value) is { } current && current.Equals(entry.Key))))
+                dynamicEntries = true;
+            else if (doc.TryGetId(out var id) && TypedIndexKey.EndsWithId(entry.Key, new IndexKey(id.ToBytes())))
                 return false;
         }
-        return !empty || metadata.SchemaRootPageId == 0;
+        return dynamicEntries || metadata.SchemaRootPageId == 0;
     }
 
     /// <summary>
@@ -580,7 +583,7 @@ public sealed partial class DynamicCollection : IDisposable
         _retentionTimer?.Dispose();
         _retentionTimer = null;
 
-        if ((policy.Triggers & RetentionTrigger.Scheduled) != 0)
+        if ((policy.Triggers & RetentionTrigger.Scheduled) != 0 && !_storage.IsReadOnly)
         {
             var interval = policy.ScheduledIntervalMs > 0
                 ? TimeSpan.FromMilliseconds(policy.ScheduledIntervalMs)

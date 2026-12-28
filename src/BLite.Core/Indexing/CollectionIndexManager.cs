@@ -462,6 +462,31 @@ public sealed class CollectionIndexManager<TId, T> : IDisposable where T : class
         }
     }
 
+    /// <summary>Marks an index of a read-only database that must be rebuilt first, so that queries do not read it.</summary>
+    internal void MarkAwaitingMigration(CollectionSecondaryIndex<TId, T> index)
+    {
+        lock (_lock)
+        {
+            index.AwaitsMigration = true;
+            _cachedIndexInfo = null;
+        }
+    }
+
+    /// <summary>
+    /// Gets an index by name, to read it. Returns null if it does not exist.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The index must be rebuilt first, and the database is read-only.</exception>
+    internal CollectionSecondaryIndex<TId, T>? GetReadableIndex(string name)
+    {
+        var index = GetIndex(name);
+        if (index is { AwaitsMigration: true })
+            throw new InvalidOperationException(
+                $"Index '{index.Name}' of collection '{_collectionName}' was written by an earlier release of BLite or under another definition, and must be " +
+                "rebuilt before it can be read. The database is read-only. Open the database once with write access to rebuild it. " +
+                "Queries with Where or OrderBy work meanwhile: they read the documents instead.");
+        return index;
+    }
+
     /// <summary>
     /// Gets an index by name
     /// </summary>
@@ -485,7 +510,8 @@ public sealed class CollectionIndexManager<TId, T> : IDisposable where T : class
     }
 
     /// <summary>
-    /// Gets information about all indexes. Result is cached and rebuilt only when indexes change.
+    /// Gets information about the indexes queries can use: all of them, except those of a read-only
+    /// database that must be rebuilt first. Result is cached and rebuilt only when indexes change.
     /// </summary>
     public IReadOnlyList<CollectionIndexInfo> GetIndexInfo()
     {
@@ -502,10 +528,7 @@ public sealed class CollectionIndexManager<TId, T> : IDisposable where T : class
             var cached = _cachedIndexInfo;
             if (cached != null) return cached;
 
-            var result = new CollectionIndexInfo[_indexes.Count];
-            int i = 0;
-            foreach (var idx in _indexes.Values)
-                result[i++] = idx.GetInfo();
+            var result = _indexes.Values.Where(idx => !idx.AwaitsMigration).Select(idx => idx.GetInfo()).ToArray();
             _cachedIndexInfo = result;
             return result;
         }

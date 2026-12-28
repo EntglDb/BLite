@@ -61,6 +61,9 @@ public sealed partial class StorageEngine
     /// <param name="commitLockHeld">The caller holds <c>_commitLock</c> (backup).</param>
     private async Task CheckpointCoreAsync(bool commitLockHeld, CancellationToken ct)
     {
+        // The page files cannot be written: what the WAL holds stays there, and in _walIndex.
+        if (IsReadOnly) return;
+
         if (_walIndex.IsEmpty)
         {
             // Nothing to flush, but pages freed since the last truncation wait for the next one.
@@ -403,7 +406,8 @@ public sealed partial class StorageEngine
     
     /// <summary>
     /// Recovers from crash by replaying WAL.
-    /// Applies all committed transactions to PageFile, then truncates WAL.
+    /// Applies all committed transactions to PageFile, then truncates WAL. A read-only engine writes
+    /// neither: it serves the committed pages from memory and leaves the WAL to the next writer.
     /// </summary>
     public async Task RecoverAsync(CancellationToken ct = default)
     {
@@ -460,6 +464,23 @@ public sealed partial class StorageEngine
                 }
             }
             
+            if (IsReadOnly)
+            {
+                // With a published end, the catch-up also records where each image is in the WAL,
+                // which later catch-ups compare with. Without one (the WAL of an application that
+                // did not share it, or that ended without closing it), the records read above are all
+                // there is.
+                if (_shm != null && sharedEnd > 0 && _wal is WriteAheadLog sharedWal && TryCatchUpWithSharedWal(sharedWal))
+                    return;
+                foreach (var txnId in committedTxns)
+                {
+                    if (!txnWrites.TryGetValue(txnId, out var writes)) continue;
+                    foreach (var (pageId, data) in writes)
+                        _walIndex[pageId] = data;
+                }
+                return;
+            }
+
             // 2. Apply committed transactions to the correct PageFile
             foreach (var txnId in committedTxns)
             {
