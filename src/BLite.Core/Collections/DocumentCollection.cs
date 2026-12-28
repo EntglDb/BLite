@@ -1931,15 +1931,28 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         }
         catch
         {
-            if (!ReferenceEquals(_indexManager.GetIndex(index.Name), index))
-            {
-                IReadOnlyList<uint> pages = Array.Empty<uint>();
-                try { pages = index.CollectAllPages(0); }
-                catch { /* best-effort: never mask the original failure */ }
-                FreeUnregisteredIndex(index, pages);
-            }
+            FreeIndexUnlessRegistered(index);
             throw;
         }
+    }
+
+    /// <summary>
+    /// The cleanup of <see cref="PublishFilledIndex"/> after a failed registration.
+    /// </summary>
+    /// <remarks>
+    /// Kept out of the catch block it runs in: with the branch and the nested try/catch before the
+    /// rethrow, Mono's LLVM backend emits invalid code when an app is trimmed, and the AOT build of
+    /// an iOS app fails.
+    /// </remarks>
+    private void FreeIndexUnlessRegistered(CollectionSecondaryIndex<TId, T> index)
+    {
+        if (ReferenceEquals(_indexManager.GetIndex(index.Name), index))
+            return;
+
+        IReadOnlyList<uint> pages = Array.Empty<uint>();
+        try { pages = index.CollectAllPages(0); }
+        catch { /* best-effort: never mask the original failure */ }
+        FreeUnregisteredIndex(index, pages);
     }
 
     private void FreeUnregisteredIndex(CollectionSecondaryIndex<TId, T> index, IReadOnlyList<uint> pages)

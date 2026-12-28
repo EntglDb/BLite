@@ -157,16 +157,9 @@ public sealed partial class StorageEngine
         // free the page it was on. Callers take null for "new collection" and save fresh metadata
         // over the existing record, so a miss, or a walk that runs into a page it cannot parse, is
         // repeated under the lock.
-        try
-        {
-            var metadata = FindCollectionMetadata(name);
-            if (metadata != null)
-                return metadata;
-        }
-        catch
-        {
-            // Retried under the lock below, where an error is real and propagates.
-        }
+        var metadata = TryFindCollectionMetadata(name);
+        if (metadata != null)
+            return metadata;
 
         if (!_metadataLock.Wait(_config.LockTimeout.WriteTimeoutMs))
             throw new TimeoutException("Timed out acquiring metadata lock (GetCollectionMetadata).");
@@ -175,6 +168,21 @@ public sealed partial class StorageEngine
             return FindCollectionMetadata(name);
         }
         finally { _metadataLock.Release(); }
+    }
+
+    /// <summary>
+    /// <see cref="FindCollectionMetadata"/> for the lock-free read: an error counts as a miss, because
+    /// the caller repeats the walk under the lock, where an error is real and propagates.
+    /// </summary>
+    /// <remarks>
+    /// Kept out of <see cref="GetCollectionMetadata"/>: with this catch and the try/finally in one
+    /// method, Mono's LLVM backend emits invalid code when an app is trimmed, and the AOT build of
+    /// an iOS app fails.
+    /// </remarks>
+    private CollectionMetadata? TryFindCollectionMetadata(string name)
+    {
+        try { return FindCollectionMetadata(name); }
+        catch { return null; }
     }
 
     private CollectionMetadata? FindCollectionMetadata(string name)
