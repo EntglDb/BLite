@@ -295,7 +295,6 @@ public sealed class DynamicIndexNumericKeyTests : IDisposable
         foreach (var (name, value) in Mixed)
             await col.InsertAsync(col.CreateDocument(["name", "v"], b => b.AddString("name", name).Add("v", value)));
         await MakeLegacyAsync(engine, col, "idx_v", "v");
-        await engine.CheckpointAsync(); // a read-only open cannot replay the WAL
     }
 
     private static void AssertQueriesAreRight(DynamicCollection col)

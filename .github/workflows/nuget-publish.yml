@@ -111,6 +111,11 @@ jobs:
       - name: Test
         run: dotnet test tests/BLite.Tests/BLite.Tests.csproj --no-build --configuration Release
 
+      # 5b. Database scritti da ogni versione pubblicata su NuGet: il codice attuale li deve aprire.
+      #     Viene prima della pubblicazione, che quindi si ferma se uno non si apre.
+      - name: Open databases of earlier releases
+        run: tests/BLite.Compat/run.sh
+
       # --- Pubblicazione ---
       # I seguenti passaggi vengono eseguiti SOLO se il workflow
       # è stato attivato dal push di un tag (es. v1.2.3 oppure v1.2.3-alpha.1)

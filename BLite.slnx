@@ -21,6 +21,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/BLite.Benchmark/BLite.Benchmark.csproj" />
     <Project Path="tests/BLite.CheckpointTest/DocumentDb.CheckpointTest.csproj" />
+    <Project Path="tests/BLite.Compat/BLite.Compat.csproj" />
     <Project Path="tests/BLite.ConsoleSample/BLite.ConsoleSample.csproj" />
     <Project Path="tests/BLite.Debug/BLite.Debug.csproj" />
     <Project Path="tests/BLite.NetStandard21.Tests/BLite.NetStandard21.Tests.csproj" />

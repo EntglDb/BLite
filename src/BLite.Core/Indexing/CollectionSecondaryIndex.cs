@@ -928,6 +928,13 @@ public sealed class CollectionSecondaryIndex<TId, T> : IDisposable, ICollectionI
         || HoldsLegacyDoubleKey()
         || (_fullTextIndex != null && (KeyFormat != FullTextIndex.FormatVersion || _fullTextIndex.HasForeignKeys()));
 
+    /// <summary>
+    /// The index must be rebuilt and the database is read-only: its keys are not the ones queries
+    /// look for, or it has another definition than the model's. It is not listed, so queries scan
+    /// the documents instead.
+    /// </summary>
+    internal bool AwaitsMigration { get; set; }
+
     /// <summary>The key format a rebuilt copy of this index is written in.</summary>
     internal byte TargetKeyFormat =>
         _fullTextIndex != null ? FullTextIndex.FormatVersion

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Built against the source, it checks databases. With -p:BLiteVersion=X it is built against that
+       release from NuGet, to write them. See README.md. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- The releases are built with their own obj directories. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(BLiteVersion)' != ''">
+    <DefineConstants>$(DefineConstants);RELEASED</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(BLiteVersion)' == '' Or $([MSBuild]::VersionGreaterThanOrEquals('$(BLiteVersion)', '4.2.0'))">
+    <DefineConstants>$(DefineConstants);LOCK_TIMEOUT</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(BLiteVersion)' == '' Or $([MSBuild]::VersionGreaterThanOrEquals('$(BLiteVersion)', '5.0.0'))">
+    <DefineConstants>$(DefineConstants);ENCRYPTION</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(BLiteVersion)' == '' Or $([MSBuild]::VersionGreaterThanOrEquals('$(BLiteVersion)', '5.3.0'))">
+    <DefineConstants>$(DefineConstants);FULLTEXT</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(BLiteVersion)' != ''">
+    <PackageReference Include="BLite" Version="[$(BLiteVersion)]" />
+    <PackageReference Include="BLite.SourceGenerators" Version="[$(BLiteVersion)]" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(BLiteVersion)' == ''">
+    <ProjectReference Include="..\..\src\BLite.Bson\BLite.Bson.csproj" />
+    <ProjectReference Include="..\..\src\BLite.Core\BLite.Core.csproj" />
+    <ProjectReference Include="..\..\src\BLite.SourceGenerators\BLite.SourceGenerators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

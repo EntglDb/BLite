@@ -104,10 +104,12 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
     /// <summary>
     /// Configures this collection as a TimeSeries with automatic TTL-based pruning.
-    /// Must be called before the first insert. Persists configuration to storage metadata.
+    /// Must be called before the first insert. Persists configuration to storage metadata; a
+    /// read-only database keeps the one it was written with.
     /// </summary>
     internal void SetTimeSeries(string ttlFieldName, TimeSpan retention)
     {
+        if (_storage.IsReadOnly) return;
         var meta = _indexManager.GetMetadata();
         meta.IsTimeSeries = true;
         meta.TtlFieldName = ttlFieldName;
@@ -196,7 +198,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         _retentionTimer?.Dispose();
         _retentionTimer = null;
 
-        if ((policy.Triggers & RetentionTrigger.Scheduled) != 0)
+        if ((policy.Triggers & RetentionTrigger.Scheduled) != 0 && !_storage.IsReadOnly)
         {
             var interval = policy.ScheduledIntervalMs > 0
                 ? TimeSpan.FromMilliseconds(policy.ScheduledIntervalMs)
@@ -958,13 +960,20 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// after the copy committed is it swapped in, with its target format, in one metadata save, and
     /// the old tree freed. If the rebuild fails or is interrupted, the copy's pages are freed and the
     /// old index stays registered as it was, so it still needs the migration (whatever triggered it)
-    /// and the next open repeats it. No-op for every other index.
+    /// and the next open repeats it. No-op for every other index. In a read-only database, which
+    /// cannot be migrated, queries scan the documents instead of reading such an index.
     /// </summary>
     private void MigrateLegacyDecimalIndexes()
     {
         foreach (var index in _indexManager.GetAllIndexes())
         {
             if (!index.NeedsKeyFormatMigration) continue;
+
+            if (_storage.IsReadOnly)
+            {
+                _indexManager.MarkAwaitingMigration(index);
+                continue;
+            }
 
             // One the schema-less API may have written documents for can meet some the mapper cannot
             // read. They must not keep the collection from opening: no typed query returns them.
@@ -998,13 +1007,13 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// The first time a collection of those releases is opened, the entries of its indexes are
     /// compared with the primary index. One that does not match shows that the schema-less API has
     /// written to the collection, so all of its B-tree indexes are rebuilt. An index that passes
-    /// is marked with its key format and not checked again. Skipped in a read-only database, which
-    /// can be neither repaired nor marked.
+    /// is marked with its key format and not checked again. A read-only database can be neither
+    /// repaired nor marked: it is checked on every open, and if an entry does not match, queries
+    /// scan the documents instead of reading these indexes.
     /// </summary>
     private void CheckIndexEntries()
     {
-        if (_storage.IsReadOnly) return;
-        var indexes = _indexManager.GetAllIndexes().Where(index => index.NeedsEntryCheck).ToList();
+        var indexes = _indexManager.GetAllIndexes().Where(index => index.NeedsEntryCheck && !index.AwaitsMigration).ToList();
         if (indexes.Count == 0) return;
 
         // The primary index of a time series keeps the entries of pruned documents, whose place new
@@ -1018,6 +1027,11 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
             // Run on the thread pool so a captured SynchronizationContext cannot deadlock the wait.
             var allMatch = Task.Run(() => indexes.All(index => index.EntriesMatch(documents, LoadOrDefault))).GetAwaiter().GetResult();
+            if (!allMatch && _storage.IsReadOnly)
+            {
+                foreach (var index in indexes) _indexManager.MarkAwaitingMigration(index);
+                return;
+            }
             if (!allMatch)
             {
                 System.Diagnostics.Trace.TraceWarning(
@@ -1028,6 +1042,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
             }
         }
 
+        if (_storage.IsReadOnly) return;
         foreach (var index in indexes)
             _indexManager.SetKeyFormat(index.Name, index.TargetKeyFormat);
 
@@ -1087,11 +1102,14 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
             int nextVersion = persistedSchemas.Count + 1;
             currentSchema.Version = nextVersion;
 
-            var newRootId = _storage.AppendSchema(metadata.SchemaRootPageId, currentSchema);
-            if (newRootId != metadata.SchemaRootPageId)
+            if (!_storage.IsReadOnly) // nothing is written with the new version there
             {
-                metadata.SchemaRootPageId = newRootId;
-                _storage.SaveCollectionMetadata(metadata);
+                var newRootId = _storage.AppendSchema(metadata.SchemaRootPageId, currentSchema);
+                if (newRootId != metadata.SchemaRootPageId)
+                {
+                    metadata.SchemaRootPageId = newRootId;
+                    _storage.SaveCollectionMetadata(metadata);
+                }
             }
 
             CurrentSchemaVersion = new SchemaVersion(nextVersion, currentSchema.GetHash());
@@ -1256,7 +1274,8 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
 
     /// <summary>
     /// Gets metadata about all secondary indexes in this collection.
-    /// Does not include the primary index (_id).
+    /// Does not include the primary index (_id), nor, in a database opened read-only, an index that an
+    /// earlier release wrote and that must be rebuilt before it can be read.
     /// </summary>
     /// <returns>Collection of index metadata</returns>
     public IEnumerable<CollectionIndexInfo> GetIndexes()
@@ -1279,6 +1298,8 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// on every write and reported with a trace warning on each open; drop it with
     /// <see cref="DropIndexAsync"/> when it is no longer needed. A key selector that changes under a
     /// generated name ends up here: the new index is added and the old one reported.</item>
+    /// <item>In a read-only database nothing is built: a missing or changed index is reported with a
+    /// trace warning, and queries scan the documents.</item>
     /// </list>
     /// </summary>
     [RequiresDynamicCode("Index creation compiles key selector expressions using Expression.Compile() which requires dynamic code generation.")]
@@ -1323,6 +1344,17 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         if (existing != null && CollectionIndexManager<TId, T>.DefinitionMatches(
                 existing.Definition, propertyPaths, builder.IsUnique, builder.Type, builder.Dimensions, builder.Metric))
             return;
+
+        // Nothing can be built in a read-only database: queries scan the documents instead.
+        if (_storage.IsReadOnly)
+        {
+            if (existing != null) _indexManager.MarkAwaitingMigration(existing);
+            System.Diagnostics.Trace.TraceWarning(
+                $"BLite: index '{name}' of collection '{_collectionName}' is not used because the read-only database " +
+                (existing == null ? "does not have it." : "has it with another definition.") +
+                " Opening the database once with write access builds it.");
+            return;
+        }
 
         // The collection may already hold documents, e.g. when a new app version adds the index.
         // Fill the index before registering it, so neither a crash nor a document that cannot be
@@ -1772,7 +1804,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     /// </summary>
     public async Task<ICollectionIndex<TId, T>?> GetIndexAsync(string name)
     {
-        var idx = _indexManager.GetIndex(name);
+        var idx = _indexManager.GetReadableIndex(name);
         return idx is null ? null : await BindReaderAndReturn(idx);
     }
 
@@ -1817,7 +1849,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         ITransaction? transaction,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var index = _indexManager.GetIndex(indexName);
+        var index = _indexManager.GetReadableIndex(indexName);
         if (index == null) throw new ArgumentException($"Index {indexName} not found");
 
         var sw = _storage.MetricsDispatcher != null ? ValueStopwatch.StartNew() : default;
@@ -3779,7 +3811,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     {
         if (plan.Kind == IndexMinMax.PlanKind.IndexBoundary)
         {
-            var index = _indexManager.GetIndex(plan.IndexName!);
+            var index = _indexManager.GetReadableIndex(plan.IndexName!);
             if (index != null)
             {
                 T? doc = null;
@@ -3813,7 +3845,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
     {
         if (plan.Kind == IndexMinMax.PlanKind.IndexBoundary)
         {
-            var index = _indexManager.GetIndex(plan.IndexName!);
+            var index = _indexManager.GetReadableIndex(plan.IndexName!);
             if (index != null)
             {
                 T? doc = null;
@@ -4024,6 +4056,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
             var index = _indexManager.GetAllIndexes().FirstOrDefault(i =>
                 i.Definition.Type == IndexType.BTree
                 && !i.Definition.IsPrimary
+                && !i.AwaitsMigration
                 && i.Definition.PropertyPaths.Length == 1
                 && i.Definition.PropertyPaths[0] == property.Name
                 && KeysAreValuesOf(i.Definition, property, typeof(TValue)));
@@ -4646,7 +4679,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         int efSearch = 100,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var index = _indexManager.GetIndex(indexName);
+        var index = _indexManager.GetReadableIndex(indexName);
         if (index == null)
             throw new ArgumentException($"Index '{indexName}' not found.", nameof(indexName));
 
@@ -4677,7 +4710,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         bool matchAllTerms = true,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var index = _indexManager.GetIndex(indexName);
+        var index = _indexManager.GetReadableIndex(indexName);
         if (index == null)
             throw new ArgumentException($"Index '{indexName}' not found.", nameof(indexName));
 
@@ -4710,7 +4743,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         double radiusKm,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var index = _indexManager.GetIndex(indexName);
+        var index = _indexManager.GetReadableIndex(indexName);
         if (index == null)
             throw new ArgumentException($"Index '{indexName}' not found.", nameof(indexName));
 
@@ -4737,7 +4770,7 @@ public class DocumentCollection<TId, T> : IDocumentCollection<TId, T>, IDisposab
         (double Latitude, double Longitude) max,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
     {
-        var index = _indexManager.GetIndex(indexName);
+        var index = _indexManager.GetReadableIndex(indexName);
         if (index == null)
             throw new ArgumentException($"Index '{indexName}' not found.", nameof(indexName));
 

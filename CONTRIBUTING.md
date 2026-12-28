@@ -58,4 +58,6 @@ We use `xUnit` for testing. Please ensure all tests pass before submitting your 
 dotnet test
 ```
 
+Databases written by earlier releases must keep opening. `tests/BLite.Compat/run.sh` writes some with every release on NuGet and checks that the current source reads and changes them. It takes a few minutes, runs on every pull request and before the packages are published. Run it yourself when you change how something is stored, and add what you store to its databases: see [its README](tests/BLite.Compat/README.md).
+
 Thank you/Grazie per il tuo contributo! 🚀
