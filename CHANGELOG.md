@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file. See [versionize](https://github.com/versionize/versionize) for commit guidelines.
 
+<a name="5.5.2"></a>
+## [5.5.2](https://www.github.com/EntglDb/BLite/releases/tag/v5.5.2) (2026-12-28)
+
+### Upgrade notes
+
+* **iOS apps start again ([#372](https://www.github.com/EntglDb/BLite/issues/372)).** With 5.4.1 to 5.5.1, an AOT-compiled iOS app was closed as soon as it opened a database, with an assertion in `mono_exception_new_by_name`. Nothing else changes from 5.5.1: same API, behaviour and file format.
+
+### Bug Fixes
+
+* **core:** start in AOT-compiled iOS apps ([#372](https://www.github.com/EntglDb/BLite/issues/372)) ([cf034a9](https://www.github.com/EntglDb/BLite/commit/cf034a93628ccdec207a87cc136a6703e5782260))
+
 <a name="5.5.1"></a>
 ## [5.5.1](https://www.github.com/EntglDb/BLite/releases/tag/v5.5.1) (2026-12-28)
 
