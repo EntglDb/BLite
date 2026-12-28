@@ -99,7 +99,15 @@ public readonly struct LockTimeout : IEquatable<LockTimeout>
     /// commit's disk sync exceeds 500 ms, and a test about something else fails with a
     /// <see cref="TimeoutException"/>. Tests about timeouts configure their own values.
     /// </summary>
-    internal static LockTimeout? DefaultOverride { get; set; }
+    /// <remarks>
+    /// Stored in <see cref="LockTimeoutOverride"/>: Mono cannot load a struct that has a static field
+    /// of its own nullable type when an AOT-compiled iOS app starts, and the app is closed.
+    /// </remarks>
+    internal static LockTimeout? DefaultOverride
+    {
+        get => LockTimeoutOverride.Value;
+        set => LockTimeoutOverride.Value = value;
+    }
 
     /// <summary>
     /// Creates a <see cref="LockTimeout"/> from explicit millisecond values.
@@ -116,4 +124,10 @@ public readonly struct LockTimeout : IEquatable<LockTimeout>
     public static bool operator !=(LockTimeout left, LockTimeout right) => !left.Equals(right);
 
     public override string ToString() => $"LockTimeout(Read={ReadTimeoutMs}ms, Write={WriteTimeoutMs}ms, MaxWriters={MaxConcurrentWriters})";
+}
+
+/// <summary>Holds <see cref="LockTimeout.DefaultOverride"/>, see its remarks.</summary>
+internal static class LockTimeoutOverride
+{
+    internal static LockTimeout? Value { get; set; }
 }
