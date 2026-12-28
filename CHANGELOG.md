@@ -5,10 +5,6 @@ All notable changes to this project will be documented in this file. See [versio
 <a name="5.5.1"></a>
 ## [5.5.1](https://www.github.com/EntglDb/BLite/releases/tag/v5.5.1) (2026-12-28)
 
-### Upgrade notes
-
-* **iOS apps build again ([#370](https://www.github.com/EntglDb/BLite/issues/370)).** With 5.5.0, the Release build of a trimmed iOS app stopped on `BLite.Core.dll` with "Basic Block in function … does not have terminator". Nothing else changes from 5.5.0: same API, behaviour and file format.
-
 ### Bug Fixes
 
 * **core:** compile with Mono's LLVM AOT backend in trimmed apps ([#370](https://www.github.com/EntglDb/BLite/issues/370)) ([8654aeb](https://www.github.com/EntglDb/BLite/commit/8654aeba566b924f10ecda0566f082e758089d20))
